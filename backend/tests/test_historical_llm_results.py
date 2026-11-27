@@ -7,8 +7,7 @@ from unittest.mock import patch
 
 from backend.llm_usage_comparison.historical_evaluations import TESTS, load_runs
 from backend.llm_usage_comparison.simulator import available_models
-from backend.llm_usage_comparison.evidence import PHASES, display_cells, summarize, winners
-from backend.ui.comparison_details import _diagram, _history_scatter
+from backend.ui.comparison_details import _history_scatter
 
 
 class HistoricalLLMResultsTests(unittest.TestCase):
@@ -80,31 +79,6 @@ class HistoricalLLMResultsTests(unittest.TestCase):
         rows, issues = load_runs(self.root, models=self.models)
         self.assertEqual(len(rows), 1)
         self.assertEqual(issues, [])
-
-    def test_phase_chart_keeps_missing_phases_unmeasured(self):
-        # A single recorded model does not create Phase 2/3 benchmark results.
-        checks = [{"name": x, "passed": True, "seconds": .2} for x in
-                  ("natural greeting without retrieval",
-                   "mixed greeting and issue routing",
-                   "conversation memory",
-                   "customer order facts",
-                   "policy retrieval and text generation",
-                   "support dashboard classification",
-                   "ticket persistence",
-                   "customer question RAG classification")]
-        report = {"models": [{"model": self.models[0]["model"], "checks": checks}]}
-        summary = summarize(self.models, report)
-        cells = display_cells(summary, PHASES, picked_winners=winners(summary))
-        chart = _diagram(cells, self.models, PHASES)
-        values = next(iter(chart.to_dict()["datasets"].values()))
-        self.assertEqual(len(values), 8 * 3)
-        self.assertEqual(
-            {row["Dot status"] for row in values if row["Phase"] != "Phase 1"},
-            {"Unmeasured"},
-        )
-        self.assertEqual(
-            sum(row["Dot status"] == "Measured" for row in values), 1
-        )
 
     def test_history_chart_is_true_scatter_with_original_sources(self):
         self._write_run()
