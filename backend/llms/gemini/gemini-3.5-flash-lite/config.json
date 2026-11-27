@@ -1,0 +1,17 @@
+{
+  "id": "gemini-3.5-flash-lite",
+  "model": "gemini-3.5-flash-lite",
+  "provider": "gemini",
+  "model_environment_variable": "GEMINI_MODEL",
+  "fine_tuning": {
+    "project_fine_tuning_status": "no",
+    "base_model": "gemini-3.5-flash-lite",
+    "base_revision": null,
+    "trained_model_version": null,
+    "adapter_version": null,
+    "training_run_id": null,
+    "training_dataset_version": null,
+    "training_settings": null
+  },
+  "inference": {}
+}

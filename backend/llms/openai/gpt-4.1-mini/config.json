@@ -1,0 +1,17 @@
+{
+  "id": "gpt-4.1-mini",
+  "model": "gpt-4.1-mini",
+  "provider": "openai",
+  "model_environment_variable": "OPENAI_MODEL",
+  "fine_tuning": {
+    "project_fine_tuning_status": "no",
+    "base_model": "gpt-4.1-mini",
+    "base_revision": null,
+    "trained_model_version": null,
+    "adapter_version": null,
+    "training_run_id": null,
+    "training_dataset_version": null,
+    "training_settings": null
+  },
+  "inference": {}
+}

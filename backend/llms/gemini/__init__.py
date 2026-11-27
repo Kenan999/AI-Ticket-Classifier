@@ -10,14 +10,15 @@ from urllib.error import URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-from backend.keyword_classifier import CATEGORY_GUIDANCE, DATASET_CATEGORIES, PredictionResult
-from .retry import LLMError, read_provider_response
-from .prompts import DEFAULT_PROMPT_VERSION, render_prompt
+from backend.core.categories import CATEGORY_GUIDANCE, DATASET_CATEGORIES, PredictionResult
+from ..retry import LLMError, read_provider_response
+from backend.observation.tracing import observed_call
+from ..prompts import DEFAULT_PROMPT_VERSION, render_prompt
 
 DEFAULT_CATEGORIES = DATASET_CATEGORIES
-from .config import default_model
+from .config import configured_model
 
-DEFAULT_MODEL = default_model("gemini")
+DEFAULT_MODEL = configured_model()
 MAX_RESPONSE_BYTES = 32 * 1024
 
 
@@ -37,6 +38,7 @@ def configured_categories(raw=None):
     return DEFAULT_CATEGORIES
 
 
+@observed_call
 def classify_with_gemini(text, *, api_key, categories, model=DEFAULT_MODEL,
                          timeout=8.0, opener=None, prompt_version=DEFAULT_PROMPT_VERSION,
                          instructions=None, retry_budget=None):
@@ -68,6 +70,8 @@ def classify_with_gemini(text, *, api_key, categories, model=DEFAULT_MODEL,
             "responseMimeType": "application/json",
         },
     }
+    from backend.llms.inference import apply
+    payload = apply("gemini", model, payload)
     endpoint = (
         "https://generativelanguage.googleapis.com/v1beta/models/"
         + quote(model, safe="._-") + ":generateContent"
