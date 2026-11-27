@@ -52,6 +52,44 @@ def observation_config(models=None):
     return config
 
 
+def active_model_filter_options():
+    """Return only current project choices, never archived model definitions.
+
+    Stored traces keep their original model identities; selecting an active
+    model must not depend on what older runs happen to contain.
+    """
+    return sorted({(entry["id"], entry["model"])
+                   for entry in observation_config()["llms"]})
+
+
+def render_active_model_filter(column):
+    """Always show the operational model filter, even before any trace exists."""
+    options = active_model_filter_options()
+    selected = st.session_state.get("obs_model_filter")
+    if selected not in options:
+        selected = None
+        # A previous session can retain an obsolete choice after switching
+        # the project's active local model.
+        st.session_state["obs_model_filter"] = None
+
+    def label(option):
+        provider, model = option
+        return f"{provider.title()} · {display_model(provider, model)}"
+
+    current_label = "Alle Modelle" if selected is None else label(selected)
+    with column.popover(current_label, width="stretch"):
+        if st.button("Alle Modelle", key="obs-model-all", width="stretch"):
+            st.session_state["obs_model_filter"] = None
+            st.rerun()
+        for index, option in enumerate(options):
+            if st.button(label(option), key=f"obs-model-option-{index}",
+                         width="stretch",
+                         type="primary" if option == selected else "secondary"):
+                st.session_state["obs_model_filter"] = option
+                st.rerun()
+    return selected
+
+
 def database_path():
     config = observation_config()
     return configured_database_path(config)
@@ -698,6 +736,9 @@ def render():
     if view == "Modelle & Limits":
         model_overview()
         return
+    # The selector comes from the active registry, not recorded historical
+    # model names, and must remain visible even with an empty Observation DB.
+    selected = render_active_model_filter(provider_column)
     # Saved Evaluation runs live in the separate Evaluation history database.
     # "All sources" must show them as well as chat/application observations.
     if source in ("Alle", "evaluation"):
@@ -720,27 +761,8 @@ def render():
     if not rows:
         st.info("No provider request traces for this selection. Historical Evaluation results are shown above when Evaluationen is selected; future requests will be recorded.")
         return
-    # Every configured model stays selectable when a different local model is active.
-    # Historical observations remain available under All Models.
-    model_options = sorted({(item["id"], item["model"])
-                            for item in observation_config()["llms"]})
-    selected = st.session_state.get("obs_model_filter")
-    if selected not in model_options:
-        selected = None
-    def model_option_label(option):
-        provider, model = option
-        return f"{provider.title()} · {display_model(provider, model)}"
-    current_label = "Alle Modelle" if selected is None else model_option_label(selected)
-    with provider_column.popover(current_label, width="stretch"):
-        if st.button("Alle Modelle", key="obs-model-all", width="stretch"):
-            st.session_state["obs_model_filter"] = None
-            st.rerun()
-        for index, option in enumerate(model_options):
-            label = model_option_label(option)
-            if st.button(label, key=f"obs-model-option-{index}", width="stretch",
-                         type="primary" if option == selected else "secondary"):
-                st.session_state["obs_model_filter"] = option
-                st.rerun()
+    # Historical rows are retained with their recorded identity. Only
+    # operational model choices appear in the filter itself.
     if selected is not None:
         rows = [r for r in rows if (r["provider"], r["model"]) == selected]
     groups = {}
