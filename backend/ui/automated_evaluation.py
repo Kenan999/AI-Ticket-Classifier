@@ -127,7 +127,8 @@ def show_live_local_recovery():
         st.warning("Local recovery paused because another evaluation was started.")
     elif current:
         method = str(current.get("method") or "Local model")
-        model_labels = {"local-phi4mini": "Phi-4 Mini",
+        model_labels = {"local-qwen3": "Qwen3 4B",
+                        "local-phi4mini": "Phi-4 Mini",
                         "local-llama32": "Llama 3.2",
                         "local-gemma3": "Gemma 3"}
         family, _, prompt = method.rpartition("-v")
