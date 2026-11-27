@@ -1,0 +1,24 @@
+{
+  "id": "phi4mini",
+  "label": "Phi-4 Mini Instruct",
+  "model": "mlx-community/Phi-4-mini-instruct-4bit",
+  "revision": "ac1c269cb4222a4e136a3d09edad301056c1f36a",
+  "endpoint": "http://127.0.0.1:18642/v1/chat/completions",
+  "runtime": {
+    "context_budget_tokens": 8192,
+    "default_temperature": 0.0,
+    "default_max_tokens": 512,
+    "max_output_tokens": 4096
+  },
+  "fine_tuning": {
+    "project_fine_tuning_status": "no",
+    "base_model": "mlx-community/Phi-4-mini-instruct-4bit",
+    "base_revision": "ac1c269cb4222a4e136a3d09edad301056c1f36a",
+    "trained_model_version": null,
+    "adapter_version": null,
+    "training_run_id": null,
+    "training_dataset_version": null,
+    "training_settings": null
+  },
+  "inference": {}
+}
