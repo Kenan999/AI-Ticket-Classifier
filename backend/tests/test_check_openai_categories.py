@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from backend.scripts import check_openai_categories as smoke
-from backend.keyword_classifier import PredictionResult
+from backend.core.categories import PredictionResult
 from backend.llms.gemini import LLMError
 
 
@@ -30,7 +30,7 @@ class CategorySmokeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 smoke.run_checks()
 
-    def test_route_results_storage_cleanup_and_fallback_detection(self):
+    def test_route_results_storage_cleanup_and_failure_detection(self):
         # Import app inside isolated storage even when this test is run on its own.
         with tempfile.TemporaryDirectory() as directory:
             with smoke.temporary_environment({"REVIEW_CSV_PATH": str(Path(directory) / "reviews.csv")}):
@@ -64,15 +64,13 @@ class CategorySmokeTests(unittest.TestCase):
                 self.assertEqual(os.environ["REVIEW_CSV_PATH"], "original-review-path")
                 self.assertTrue(all(not path.parent.exists() for path in paths))
 
-                with patch.object(app_module, "classify_with_openai", side_effect=LLMError("offline")):
-                    with patch.object(app_module, "predict_ticket",
-                                      return_value=PredictionResult("SHIPPING", .9, "baseline")):
-                        results = smoke.run_checks()
-                shipping = next(result for result in results if result.expected == "SHIPPING")
-                self.assertEqual(shipping.actual, "SHIPPING")
-                self.assertTrue(shipping.saved_ok)
-                self.assertFalse(shipping.provider_ok)
-                self.assertFalse(shipping.passed)
+                with patch.object(app_module, "classify_with_openai", side_effect=LLMError("offline")), patch.object(
+                        app_module, "classify_with_local") as other_provider:
+                    results = smoke.run_checks()
+                other_provider.assert_not_called()
+                self.assertTrue(all(not result.passed and not result.saved_ok and not result.provider_ok
+                                    and result.error for result in results))
+                self.assertTrue(all(not path.parent.exists() for path in paths))
 
     def test_wrong_category_or_missing_saved_case_cannot_pass(self):
         self.assertFalse(smoke.CheckResult("SHIPPING", "ORDER", True, True).passed)
