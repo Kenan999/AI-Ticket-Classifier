@@ -11,6 +11,7 @@ from backend.llm_usage_comparison.evidence import (
     PHASES, SCENARIOS, SOURCES, display_cells, load_evidence, summarize, winners,
 )
 from backend.llm_usage_comparison.simulator import available_models
+from backend.llm_usage_comparison.historical_evaluations import load_runs
 
 
 COLORS = {
@@ -25,76 +26,168 @@ COLORS = {
 
 
 def _diagram(rows, models, phases):
-    """One chart, with a cell for each model and each selected phase."""
+    """A scatter-style status diagram: eight LLMs across three phases.
+
+    Phase 2 and Phase 3 have no verified measurements. Their points are muted
+    placeholders, never invented performance scores.
+    """
     frame = pd.DataFrame(rows)
     if frame.empty:
         return None
-    # The user can hide Phase 2/3 independently without losing winner metrics.
-    frame["Winner class"] = frame["Winner"].map({
-        "★ Best cloud": "Best cloud", "★ Best local": "Best local"
-    })
-    frame["Color class"] = frame["Status"]
-    frame.loc[frame["Winner"] != "", "Color class"] = frame.loc[
-        frame["Winner"] != "", "Winner class"
-    ]
-    frame.loc[
-        (frame["Status"] == "Measured") &
-        (frame["Passed"] < frame["Total"]), "Color class"
-    ] = "Partial"
-    frame["Line one"] = frame.apply(
-        lambda row: row["Winner"] if row["Winner"]
-        else ("✓ Recorded" if row["Status"] == "Measured"
-              and row["Passed"] == row["Total"] else
-              "Measured failures" if row["Status"] == "Measured" else
-              "Not measured" if row["Phase"] != "Phase 1" else
-              "No matching test"), axis=1
-    )
-    frame["Line two"] = frame.apply(
-        lambda row: row["Result"] if row["Status"] == "Measured"
-        else ("Awaiting LLM changes" if row["Phase"] == "Phase 2"
-              else "Awaiting live comparison" if row["Phase"] == "Phase 3"
-              else "No complete I/O suite"), axis=1
-    )
     order = [model["label"] for model in models]
+    frame["Dot status"] = frame.apply(
+        lambda row: (
+            "Unmeasured" if row["Phase"] != "Phase 1"
+            else "Measured" if pd.notna(row["Passed"])
+            else row["Status"]
+        ), axis=1,
+    )
+    frame["Dot size"] = frame["Dot status"].map(
+        {"Measured": 1, "Incomplete": .65, "Not tested": .45,
+         "Unmeasured": .30}).fillna(.4)
+    frame["Description"] = frame.apply(
+        lambda row: (f'{row["Passed"]}/{row["Total"]} functional checks · '
+                     f'{row["Time (s)"]:.2f} s'
+                     if row["Dot status"] == "Measured"
+                     else "No verified measurements for this model and phase"),
+        axis=1,
+    )
     labels = {
-        "Phase 1": "1 · CURRENT MEASURED",
+        "Phase 1": "1 · RECORDED FUNCTIONAL CHECKS",
         "Phase 2": "2 · AFTER LLM CHANGES",
         "Phase 3": "3 · DEPLOYED TICKETS",
     }
-    frame["Column"] = frame["Phase"].map(labels)
-    order_phases = [labels[p] for p in phases]
-    common = alt.Chart(frame).encode(
-        x=alt.X("Column:N", sort=order_phases, title=None,
-                axis=alt.Axis(labelAngle=0, labelFontSize=12, labelPadding=10)),
+    frame["Phase label"] = frame["Phase"].map(labels)
+    chart = alt.Chart(frame).mark_circle(
+        stroke="#b9d8ed", strokeWidth=1.2, opacity=.94
+    ).encode(
+        x=alt.X("Phase label:N", sort=[labels[p] for p in phases],
+                title=None, axis=alt.Axis(labelAngle=0, labelFontSize=11)),
         y=alt.Y("Model:N", sort=order, title=None,
-                axis=alt.Axis(labelFontSize=12, labelLimit=275, labelPadding=12)),
+                axis=alt.Axis(labelLimit=245, labelFontSize=12)),
+        color=alt.Color(
+            "Dot status:N", title="Evidence",
+            scale=alt.Scale(
+                domain=["Measured", "Incomplete", "Not tested", "Unmeasured"],
+                range=["#13d99a", "#f0c23d", "#469dd5", "#60738b"],
+            ),
+        ),
+        size=alt.Size("Dot size:Q", scale=alt.Scale(domain=[.3, 1],
+                      range=[145, 640]), legend=None),
         tooltip=[
-            alt.Tooltip("Model:N"),
-            alt.Tooltip("Provider:N"),
-            alt.Tooltip("Phase:N"),
-            alt.Tooltip("Status:N", title="Measured state"),
-            alt.Tooltip("Passed:Q", title="Passed checks"),
-            alt.Tooltip("Total:Q", title="Total checks"),
-            alt.Tooltip("Pass rate:Q", title="Functional pass fraction", format=".1%"),
-            alt.Tooltip("Time (s):Q", title="Recorded total elapsed (s)", format=".2f"),
+            alt.Tooltip("Model:N"), alt.Tooltip("Provider:N"),
+            alt.Tooltip("Phase:N"), alt.Tooltip("Dot status:N", title="Evidence"),
+            alt.Tooltip("Description:N", title="Observed result"),
             alt.Tooltip("Detail:N"),
         ],
-    )
-    tiles = common.mark_rect(cornerRadius=9, stroke="#ffffff", strokeOpacity=0.08,
-                             strokeWidth=2).encode(
+    ).properties(height=max(440, len(order) * 58))
+    return chart.configure_view(stroke=None, fill="#091726").configure_axis(
+        labelColor="#d4e6f2", titleColor="#d4e6f2",
+        gridColor="#23344b", domainColor="#456075", tickColor="#456075",
+    ).configure_legend(labelColor="#d4e6f2", titleColor="#d4e6f2")
+
+
+def _history_scatter(records, models):
+    """Measured dataset classification accuracy; 3 tests, 3 prompts, 8 LLMs."""
+    frame = pd.DataFrame(records)
+    if frame.empty:
+        return None
+    labels = [model["label"] for model in models]
+    frame["Dataset"] = frame["mode"].map({
+        "smoke": "Smoke · 45", "validation": "Validation · 180",
+        "final": "Final · 1,800",
+    })
+    palette = ["#19db9d", "#40bddd", "#ffcf4c", "#a8f26a",
+               "#bf9df6", "#ff8e68", "#4a95eb", "#ffacdc"]
+    chart = alt.Chart(frame).mark_circle(
+        size=150, stroke="#061422", strokeWidth=1.2, opacity=.90
+    ).encode(
+        x=alt.X("accuracy_pct:Q", scale=alt.Scale(domain=[0, 100]),
+                title="Classification accuracy (%)",
+                axis=alt.Axis(format=".0f", tickCount=6)),
+        y=alt.Y("label:N", sort=labels, title=None,
+                axis=alt.Axis(labelLimit=235, labelFontSize=11)),
+        yOffset=alt.YOffset("prompt:N", sort=["V1", "V2", "V3"]),
         color=alt.Color(
-            "Color class:N", scale=alt.Scale(
-                domain=list(COLORS), range=list(COLORS.values())
-            ), legend=None
-        )
+            "label:N", scale=alt.Scale(domain=labels, range=palette),
+            legend=None,
+        ),
+        shape=alt.Shape("prompt:N", title="Prompt"),
+        tooltip=[
+            alt.Tooltip("label:N", title="Model"),
+            alt.Tooltip("provider:N", title="Provider"),
+            alt.Tooltip("Dataset:N"), alt.Tooltip("prompt:N", title="Prompt"),
+            alt.Tooltip("accuracy_pct:Q", title="Accuracy (%)", format=".2f"),
+            alt.Tooltip("macro_f1:Q", title="Macro-F1", format=".3f"),
+            alt.Tooltip("correct:Q", title="Correct"),
+            alt.Tooltip("tickets:Q", title="Tickets"),
+            alt.Tooltip("errors:Q", title="Provider errors"),
+            alt.Tooltip("source:N", title="Original CSV"),
+        ],
+    ).properties(width=320, height=max(410, len(labels) * 54))
+    return chart.facet(
+        column=alt.Column("Dataset:N",
+            sort=["Smoke · 45", "Validation · 180", "Final · 1,800"],
+            header=alt.Header(title=None, labelFontSize=13)),
+    ).resolve_scale(y="shared").configure_view(
+        stroke=None, fill="#091726",
+    ).configure_axis(
+        labelColor="#d4e6f2", titleColor="#d4e6f2",
+        gridColor="#263c52", domainColor="#456075", tickColor="#456075",
+    ).configure_header(labelColor="#d4e6f2").configure_legend(
+        labelColor="#d4e6f2", titleColor="#d4e6f2",
     )
-    first = common.mark_text(color="#f8fafc", fontSize=12,
-                             fontWeight="bold", dy=-9).encode(text="Line one:N")
-    second = common.mark_text(color="#f6f8fd", fontSize=11,
-                              dy=11).encode(text="Line two:N")
-    return alt.layer(tiles, first, second).properties(
-        height=max(480, len(order) * 62),
-        padding={"left": 12, "right": 12, "top": 10, "bottom": 12},
+
+
+def _historical_results(models):
+    """Every original run is shown by default, with no new provider requests."""
+    runs, issues = load_runs(models=models)
+    st.subheader("Historical classification evaluations")
+    st.caption(
+        "Archived measured results · Smoke (45), Validation (180), "
+        "Final (1,800) · V1, V2, V3. These are dataset test modes, "
+        "**not** development Phases 1–3 or live deployment results."
+    )
+    if issues:
+        st.warning(f"{len(issues)} historical files failed validation and were excluded.")
+        with st.expander("Historical import issues"):
+            st.code("\\n".join(issues))
+    if not runs:
+        st.info(
+            "No verified historical CSVs are available in the local results "
+            "archive. The development phase diagram above remains visible."
+        )
+        return
+    st.caption(
+        f"**{len(runs)} verified runs** across "
+        f"**{len({row['model'] for row in runs})} models** · "
+        f"**{sum(row['tickets'] for row in runs):,} ticket predictions** "
+        "(the same dataset tickets are reused across models and prompts)."
+    )
+    st.altair_chart(
+        _history_scatter(runs, models), width="stretch",
+        key="llm-historical-accuracy-scatter",
+    )
+    with st.expander("All recorded evaluation results", expanded=False):
+        table = pd.DataFrame(runs)
+        table["Accuracy (%)"] = table["accuracy_pct"].round(2)
+        table["Macro-F1"] = table["macro_f1"].round(3)
+        table = table.rename(columns={
+            "label": "Model", "mode": "Dataset", "prompt": "Prompt",
+            "correct": "Correct", "tickets": "Tickets",
+            "errors": "Provider errors", "source": "Source file",
+        })
+        st.dataframe(
+            table[["Model", "Dataset", "Prompt", "Accuracy (%)",
+                   "Macro-F1", "Correct", "Tickets", "Provider errors",
+                   "Source file"]],
+            hide_index=True, width="stretch",
+        )
+    st.caption(
+        "Source: local, Git-ignored "
+        "results/llm_configuration_results/historical_evaluations/. "
+        "Missing or invalid runs are never imputed. This comparison "
+        "does not alter the active models or the V3 classification default."
     )
 
 
@@ -120,9 +213,10 @@ def render():
     [data-testid="stMetric"] {border-radius:14px;
        border:1px solid rgba(125,145,180,.25);padding:12px 16px;}
     </style>""")
-    # Historical evidence files can contain additional archived models, but
-    # the active chart must use only the shared operational model shortlist.
-    models = available_models()
+    # This historical analysis intentionally displays the entire registry.
+    # Classification, Evaluation job creation, Observation and Configuration
+    # keep the three currently selected operational models separately.
+    models = available_models(include_archived=True)
     with st.sidebar:
         st.header("Input / output tests")
         source = st.selectbox("Recorded test run", list(SOURCES), key="llm-evidence-run")
@@ -143,16 +237,16 @@ def render():
         )
     st.html("""<section class="llm-one-diagram">
       <h2>LLM Configuration Results</h2>
-      <p>Input → selected model → output. One diagram for local and cloud
-      LLMs across three development phases, with real functional check
-      outcomes and elapsed times where available.</p>
+      <p>Eight previously tested local and cloud models across all three
+      development phases. Filled dots show recorded functional checks;
+      muted dots mark phases without measurements. Historical classification
+      accuracy appears in a second scatter plot below.</p>
     </section>""")
     model_names = " · ".join(model["label"] for model in models)
     st.caption(
-        f"**{len(models)} active LLMs:** {model_names}. "
-        "Only these models are plotted; the test scenario counts individual "
-        "checks, not additional models. Earlier results remain preserved "
-        "in the historical evidence files."
+        f"**{len(models)} historical LLMs:** {model_names}. "
+        "This historical dashboard includes archived models without enabling "
+        "them for new classification or changing the active provider shortlist."
     )
     try:
         report = load_evidence(source)
@@ -184,6 +278,8 @@ def render():
         frame = display_cells(rows, selected_phases, picked_winners=best)
         chart = _diagram(frame, models, selected_phases)
         st.altair_chart(chart, width="stretch", key="llm-single-comparison-diagram")
+
+    _historical_results(models)
 
     st.caption(
         "**Phase 1:** actual saved end-to-end functional tests, before "

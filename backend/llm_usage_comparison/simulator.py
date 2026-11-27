@@ -41,13 +41,13 @@ CAPABILITIES = {
 }
 
 
-def available_models(root=None):
+def available_models(root=None, *, include_archived=False):
     custom_root = root is not None
     root = Path(root) if custom_root else Path(__file__).resolve().parents[1] / "llms"
     registry = json.loads((root / "models.json").read_text(encoding="utf-8"))
     result = []
     active = None
-    if not custom_root:
+    if not custom_root and not include_archived:
         from backend.llms.classification_selection import selected_options
         active = {(item["provider"], item["model"]) for item in selected_options()}
     for provider in registry["llms"]:
