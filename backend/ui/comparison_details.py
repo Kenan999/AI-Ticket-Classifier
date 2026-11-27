@@ -154,9 +154,12 @@ def _performance_criteria(models, runs):
         "measurement. Threshold sliders filter recorded evidence only."
     )
     frame = pd.DataFrame(rows)
-    frame["Accuracy (%)"] = frame["Accuracy (%)"].round(2)
-    frame["Macro-F1"] = frame["Macro-F1"].round(3)
-    frame["8-check suite (s)"] = frame["8-check suite (s)"].round(2)
+    # Missing source measurements are nullable, never zero: convert mixed
+    # None/float columns before numeric formatting.
+    for column, digits in (("Accuracy (%)", 2),
+                           ("Macro-F1", 3),
+                           ("8-check suite (s)", 2)):
+        frame[column] = pd.to_numeric(frame[column], errors="coerce").round(digits)
     st.dataframe(
         frame[["Model", "Provider", "Accuracy (%)", "Macro-F1",
                "Correct / tickets", "8-check suite (s)", "Checks passed",
