@@ -1,0 +1,29 @@
+:root{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#24312c;background:#fff;color-scheme:light}
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;min-width:0;overflow-x:hidden}
+main{display:flex;flex-direction:column;height:100dvh;min-height:320px}
+.conversation{flex:1;overflow:auto;padding:26px 15px 12px}
+.messages{max-width:750px;margin:auto;display:flex;flex-direction:column;gap:16px}
+.message{max-width:94%;font-size:14px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;padding:10px 14px;border-radius:18px}
+.message.user{align-self:flex-end;background:#eff3f1;color:#24312c}
+.message.classification{align-self:flex-start;border:1px solid #dce8e1;background:#f6faf7;color:#24312c}
+.message.error{border-color:#e4b0a7;color:#a92521}
+.message small{display:block;color:#5f6b66;font-size:12px;margin-top:6px}
+.conversation-start{margin:auto;padding:24px;text-align:center}
+.conversation-start button{font-size:20px;font-weight:600;padding:18px 25px;border-radius:18px;background:#fff;color:#24312c;border:1px solid #dce5e0;box-shadow:0 2px 12px #24312c12;cursor:pointer}
+.conversation-start button:hover{background:#f1f5f3}
+.composer-wrap{flex:0 0 auto;width:100%;min-width:0;max-width:none;margin:0;padding:0 12px 12px}
+.composer{border-radius:24px;background:#fff;border:1px solid #dce5e0;box-shadow:0 3px 14px #24312c12;padding:12px 13px}
+.composer textarea{display:block;width:100%;resize:none;min-height:34px;max-height:180px;overflow-x:hidden;overflow-y:auto;scrollbar-width:none;border:0;outline:0;padding:5px;background:transparent;color:inherit;font:inherit;font-size:15px;overflow-wrap:anywhere}
+.composer textarea::-webkit-scrollbar{display:none;width:0;height:0}
+.composer textarea::placeholder{color:#7f8a85}
+.tools{display:flex;align-items:center;justify-content:space-between}
+.send-status{color:#5f6b66;font-size:12px}
+.send{background:#047857;color:#fff;border:0;border-radius:50%;width:35px;height:35px;cursor:pointer;font-size:19px}
+.send:disabled{opacity:.5;cursor:wait}
+[hidden]{display:none!important}
+
+.chat-examples{margin:0 0 10px;padding:0 2px;color:#64756e;font-size:12px}
+.chat-example-buttons{display:flex;gap:6px;flex-wrap:wrap;margin-top:5px}
+.chat-example-buttons button{background:#f3f8f5;color:#27513b;border:1px dashed #94b7a4;border-radius:20px;padding:5px 9px;font-size:11px;cursor:pointer}
+.chat-example-buttons button:hover{background:#e7f3eb}

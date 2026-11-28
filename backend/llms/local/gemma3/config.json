@@ -1,0 +1,24 @@
+{
+  "id": "gemma3",
+  "label": "Gemma 3 4B Instruct",
+  "model": "mlx-community/gemma-3-text-4b-it-4bit",
+  "revision": "4f665a4c50ecfe4ecdc34056ab52fe3e3c4abf9e",
+  "endpoint": "http://127.0.0.1:18642/v1/chat/completions",
+  "runtime": {
+    "context_budget_tokens": 8192,
+    "default_temperature": 0.0,
+    "default_max_tokens": 512,
+    "max_output_tokens": 4096
+  },
+  "fine_tuning": {
+    "project_fine_tuning_status": "no",
+    "base_model": "mlx-community/gemma-3-text-4b-it-4bit",
+    "base_revision": "4f665a4c50ecfe4ecdc34056ab52fe3e3c4abf9e",
+    "trained_model_version": null,
+    "adapter_version": null,
+    "training_run_id": null,
+    "training_dataset_version": null,
+    "training_settings": null
+  },
+  "inference": {}
+}

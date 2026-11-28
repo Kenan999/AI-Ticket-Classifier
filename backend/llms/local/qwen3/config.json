@@ -1,0 +1,29 @@
+{
+  "id": "qwen3",
+  "label": "Qwen3 4B Instruct",
+  "model": "mlx-community/Qwen3-4B-Instruct-2507-4bit",
+  "revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+  "endpoint": "http://127.0.0.1:18642/v1/chat/completions",
+  "runtime": {
+    "context_budget_tokens": 8192,
+    "default_temperature": 0.0,
+    "default_max_tokens": 512,
+    "max_output_tokens": 4096
+  },
+  "fine_tuning": {
+    "project_fine_tuning_status": "no",
+    "base_model": "mlx-community/Qwen3-4B-Instruct-2507-4bit",
+    "base_revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+    "trained_model_version": null,
+    "adapter_version": null,
+    "training_run_id": null,
+    "training_dataset_version": null,
+    "training_settings": null
+  },
+  "inference": {
+    "temperature": 0.45,
+    "top_k": 373,
+    "min_p": 0.5,
+    "repetition_penalty": 1.1
+  }
+}
