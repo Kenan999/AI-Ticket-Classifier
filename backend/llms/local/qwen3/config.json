@@ -20,5 +20,10 @@
     "training_dataset_version": null,
     "training_settings": null
   },
-  "inference": {}
+  "inference": {
+    "temperature": 0.45,
+    "top_k": 373,
+    "min_p": 0.5,
+    "repetition_penalty": 1.1
+  }
 }
