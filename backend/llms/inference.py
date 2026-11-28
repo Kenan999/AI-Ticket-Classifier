@@ -64,11 +64,22 @@ def validate(provider, model, values):
 def save(provider, model, values):
     values = validate(provider, model, values)
     path, config = definition(provider, model)
+    previous = dict(config.get("inference", {}))
+    if previous == values:
+        return
     config["inference"] = values
     with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
         json.dump(config, out, indent=2); out.write("\n")
         temporary = Path(out.name)
     temporary.replace(path)
+    # History is metadata-only and does not alter the saved inference payload.
+    # If the audit store is unavailable, keep the already-saved configuration.
+    try:
+        from backend.llm_usage_comparison.configuration_history import record_change
+        record_change(provider, model, previous, values)
+    except (OSError, ValueError, ImportError) as exc:
+        import logging
+        logging.getLogger(__name__).warning("Inference settings were saved, but change history was unavailable: %s", exc)
 
 def apply(provider, model, payload):
     """Return the actual transport payload; never insert app metadata into provider JSON."""
