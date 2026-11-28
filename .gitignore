@@ -23,3 +23,7 @@ results/
 # Track data-processing source modules; runtime datasets remain ignored.
 !backend/data/
 !backend/data/*.py
+private.md
+
+# Local UI scratch/backup files, never publish to Git.
+backend/ui/*.backup-*

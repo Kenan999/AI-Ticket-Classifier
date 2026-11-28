@@ -1,4 +1,8 @@
-"""Real localhost HTTP smoke test without writing into the live review file."""
+"""Real localhost API contract with a deterministic adapter and temporary storage.
+
+This verifies HTTP/persistence/review behavior, not model classification quality.
+Provider transport is blocked in the test child; no real credentials are read.
+"""
 
 import csv
 import json
@@ -39,8 +43,38 @@ def main():
         env = os.environ.copy()
         env["BACKEND_PORT"] = str(port)
         env["REVIEW_CSV_PATH"] = str(review_csv)
+        env["LLM_PROVIDER"] = "local"
+        env["PROVIDER_ENV_FILE"] = str(Path(temp) / "absent.env")
+        observation = Path(temp) / "observation.json"
+        observation.write_text(json.dumps({
+            "database": {"type": "sqlite", "path": str(Path(temp) / "observation.sqlite")},
+            "recording": {"enabled": False},
+        }))
+        env["OBSERVATION_CONFIG"] = str(observation)
+        # A real HTTP server, with model output explicitly controlled by this test.
+        # Prevent any accidental outbound provider call, including localhost models.
+        server_code = """
+import os
+import socket
+from unittest.mock import patch
+from backend.app import create_app
+from backend.core.categories import PredictionResult
+def no_provider_network(*args, **kwargs):
+    raise AssertionError("Provider network is forbidden in the HTTP contract smoke test")
+socket.socket.connect = no_provider_network
+fixtures = {
+    "My order arrived damaged.": PredictionResult("REFUND", 0.9, "local:offline-fixture"),
+    "I need help with something": PredictionResult("CONTACT", 0.2, "local:offline-fixture"),
+}
+def fixture_prediction(text, **kwargs):
+    return fixtures[text]
+app = create_app()
+with patch("backend.app.classify_with_local", side_effect=fixture_prediction), patch(
+        "backend.app.get_threshold", return_value=0.75):
+    app.run(host="127.0.0.1", port=int(os.environ["BACKEND_PORT"]), use_reloader=False)
+"""
         process = subprocess.Popen(
-            [sys.executable, str(ROOT / "backend" / "app.py")],
+            [sys.executable, "-c", server_code],
             cwd=str(ROOT),
             env=env,
             stdout=subprocess.DEVNULL,
@@ -60,15 +94,18 @@ def main():
                 raise RuntimeError("Backend server did not start")
 
             classified = request_json(
-                base_url, "/classify", {"text": "My order arrived damaged."}
+                base_url, "/classify", {"text": "My order arrived damaged.", "provider": "local"}
             )
             assert classified["category"] == "REFUND"
             assert classified["status"] == "classified"
             assert 0 <= classified["confidence"] <= 1
             assert classified["reply_confirmed"] is False
+            assert classified["provider"] == "local"
+            assert classified["model_version"] == "local:offline-fixture"
+            assert classified["fallback_used"] is False
 
             uncertain = request_json(
-                base_url, "/classify", {"text": "I need help with something"}
+                base_url, "/classify", {"text": "I need help with something", "provider": "local"}
             )
             assert uncertain["status"] == "human_review"
             assert uncertain["review_required"] is True

@@ -4,6 +4,8 @@ import csv
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+from backend.core.categories import PredictionResult
 
 from backend.app import create_app
 
@@ -15,17 +17,25 @@ class TicketApiTests(unittest.TestCase):
         self.app = create_app(review_path=self.review_csv)
         self.app.config["TESTING"] = True
         self.client = self.app.test_client()
+        # Route/storage tests use a deterministic adapter; model quality is evaluated separately.
+        adapter = patch("backend.app.classify_with_local")
+        self.adapter = adapter.start()
+        self.addCleanup(adapter.stop)
+        threshold = patch("backend.app.get_threshold", return_value=0.75)
+        threshold.start()
+        self.addCleanup(threshold.stop)
 
     def tearDown(self):
         self.temp_dir.cleanup()
 
-    def classify(self, text):
-        response = self.client.post("/classify", json={"text": text})
+    def classify(self, text, *, category="CONTACT", confidence=0.4):
+        self.adapter.return_value = PredictionResult(category, confidence, "local:offline-fixture")
+        response = self.client.post("/classify", json={"text": text, "provider": "local"})
         self.assertEqual(response.status_code, 200)
         return response.get_json()
 
     def test_frontend_contract_for_clear_ticket(self):
-        result = self.classify("My order arrived damaged.")
+        result = self.classify("My order arrived damaged.", category="REFUND", confidence=0.9)
         self.assertTrue(result["ticket_id"].startswith("T-"))
         self.assertEqual(result["text"], "My order arrived damaged.")
         self.assertEqual(result["category"], "REFUND")
@@ -52,7 +62,7 @@ class TicketApiTests(unittest.TestCase):
         self.assertEqual(result["status"], "human_review")
 
     def test_approve_is_explicit_and_recorded(self):
-        result = self.classify("My package is missing.")
+        result = self.classify("My package is missing.", category="DELIVERY", confidence=0.9)
         response = self.client.post("/review", json={
             "ticket_id": result["ticket_id"],
             "decision": "approve",
@@ -121,7 +131,7 @@ class TicketApiTests(unittest.TestCase):
         self.assertFalse(case["reply_confirmed"])
 
     def test_cannot_silently_change_label_when_approving(self):
-        result = self.classify("My item is damaged")
+        result = self.classify("My item is damaged", category="REFUND", confidence=0.9)
         response = self.client.post("/review", json={
             "ticket_id": result["ticket_id"],
             "decision": "approve",
@@ -132,7 +142,7 @@ class TicketApiTests(unittest.TestCase):
         self.assertFalse(self.review_csv.exists())
 
     def test_duplicate_review_is_rejected(self):
-        result = self.classify("My item is damaged")
+        result = self.classify("My item is damaged", category="REFUND", confidence=0.9)
         data = {
             "ticket_id": result["ticket_id"], "decision": "approve",
             "reviewer": "Kenan",
@@ -181,7 +191,7 @@ class TicketApiTests(unittest.TestCase):
         self.assertNotIn("Access-Control-Allow-Origin", response.headers)
 
     def test_case_survives_app_restart(self):
-        created = self.classify("My package is missing.")
+        created = self.classify("My package is missing.", category="DELIVERY", confidence=0.9)
         restarted = create_app(review_path=self.review_csv)
         restarted.config["TESTING"] = True
         response = restarted.test_client().get("/case/" + created["ticket_id"])
@@ -189,8 +199,8 @@ class TicketApiTests(unittest.TestCase):
         self.assertEqual(response.get_json()["category"], created["category"])
 
     def test_cases_list_is_persisted_and_newest_first(self):
-        first = self.classify("My package is missing.")
-        second = self.classify("I forgot my password.")
+        first = self.classify("My package is missing.", category="DELIVERY", confidence=0.9)
+        second = self.classify("I forgot my password.", category="ACCOUNT", confidence=0.9)
         response = self.client.get("/cases")
         self.assertEqual(response.status_code, 200)
         cases = response.get_json()
@@ -227,7 +237,7 @@ class TicketApiTests(unittest.TestCase):
         self.assertEqual(self.client.get("/cases").get_json(), [])
 
     def test_review_survives_app_restart(self):
-        created = self.classify("My package is missing.")
+        created = self.classify("My package is missing.", category="DELIVERY", confidence=0.9)
         response = self.client.post("/review", json={
             "ticket_id": created["ticket_id"], "decision": "approve", "reviewer": "Kenan"
         })
@@ -239,7 +249,7 @@ class TicketApiTests(unittest.TestCase):
         self.assertEqual(response.get_json()["status"], "reviewed")
 
     def test_api_categories_equal_dataset_labels(self):
-        created = self.classify("I forgot my password")
+        created = self.classify("I forgot my password", category="ACCOUNT", confidence=0.9)
         self.assertEqual(created["category"], "ACCOUNT")
         self.assertEqual(created["dataset_label"], "ACCOUNT")
         ambiguous = self.classify("There is an error")

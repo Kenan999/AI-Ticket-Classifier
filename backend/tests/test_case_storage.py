@@ -3,6 +3,8 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
+from backend.core.categories import PredictionResult
 from pathlib import Path
 from backend.app import create_app
 from backend.tickets import case_storage
@@ -41,8 +43,15 @@ class CaseMetadataTests(unittest.TestCase):
 
     def test_review_preserves_creation_order_and_updates_filters(self):
         c=self.client()
-        first=c.post('/classify',json={'text':'My package is missing.','provider':'baseline'}).get_json()
-        second=c.post('/classify',json={'text':'My payment failed.','provider':'baseline'}).get_json()
+        with patch('backend.app.classify_with_local', side_effect=[
+            PredictionResult('DELIVERY',0.9,'local:fixture'),
+            PredictionResult('PAYMENT',0.9,'local:fixture'),
+        ]), patch('backend.app.get_threshold', return_value=0.75):
+            first_response=c.post('/classify',json={'text':'My package is missing.','provider':'local'})
+            second_response=c.post('/classify',json={'text':'My payment failed.','provider':'local'})
+        self.assertEqual(first_response.status_code,200)
+        self.assertEqual(second_response.status_code,200)
+        first,second=first_response.get_json(),second_response.get_json()
         self.assertTrue(first['created_at'].endswith('Z'))
         self.assertEqual(first['created_at'],first['updated_at'])
         response=c.post('/review',json={'ticket_id':first['ticket_id'],'decision':'correct',

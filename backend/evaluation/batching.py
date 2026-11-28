@@ -5,7 +5,7 @@ from urllib.request import Request, urlopen
 from backend.evaluation.config import MODEL_LIMITS, RETRY_BUDGET_SECONDS, REQUEST_INTERVAL_SECONDS, BATCH_REQUEST_TIMEOUT_SECONDS
 from backend.llms.prompts import render_prompt
 from backend.evaluation.provider_limits import model_limits, RateWindow
-from backend.keyword_classifier import CATEGORY_GUIDANCE
+from backend.core.categories import CATEGORY_GUIDANCE
 from backend.llms.retry import LLMError, read_provider_response
 
 PROTOCOL = ('Batch response protocol replaces the single-ticket response format: '
@@ -83,6 +83,8 @@ def request_batch(items, *, provider, model, api_key, prompt, categories,
                 "contents": [{"role": "user", "parts": [{"text": content}]}],
                 "generationConfig": {"temperature": 0, "maxOutputTokens": output,
                                      "responseMimeType": "application/json"}}
+    from backend.llms.inference import apply
+    body = apply(provider, model, body)
     headers["Content-Type"] = "application/json"
     req = Request(url, data=encode(body).encode(), headers=headers, method="POST")
     def counted_open(*args, **kwargs):
@@ -124,8 +126,16 @@ def request_batch(items, *, provider, model, api_key, prompt, categories,
     except (ValueError, KeyError, IndexError, TypeError):
         raise LLMError("Batch response could not be decoded or had an invalid structure") from None
 
-def run(tickets, method, env, pause, progress=None):
+def run(tickets, method, env, pause, progress=None, stop_on_error=False, request_outcome=None):
     provider = method["provider"]
+    # Gemini-specific adaptive recovery; independent provider lanes and
+    # existing OpenAI/local evaluation behavior remain unchanged.
+    if (provider == "gemini" and
+            env.get("GEMINI_MODEL") in ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite")):
+        from backend.evaluation.gemini_adaptive import run as run_gemini_adaptive
+        return run_gemini_adaptive(
+            tickets, method, env, pause, progress=progress,
+            stop_on_error=stop_on_error, request_outcome=request_outcome)
     default = "gpt-4.1-mini" if provider == "openai" else "gemini-3.5-flash-lite"
     model = env.get(provider.upper() + "_MODEL", default)
     limits = MODEL_LIMITS.get((provider, model))
@@ -164,6 +174,7 @@ def run(tickets, method, env, pause, progress=None):
         emit()
     emit()
     for number, items in enumerate(batches):
+        first_attempt = attempts
         if number and interval:
             pause(interval)
         needed = len(prompt.encode()) + len(encode({"tickets":items}).encode()) + 640 + len(items)*limits.answer_tokens_per_ticket
@@ -172,6 +183,12 @@ def run(tickets, method, env, pause, progress=None):
             results.extend(("FEHLER", 0.0, provider + ":" + model + ":batch-v1",
                             "Provider rate-limit reset exceeds evaluation wait budget") for _ in items)
             emit()
+            if request_outcome is not None:
+                request_outcome({"number": number + 1, "status": "failed",
+                                 "tickets": len(items), "attempts": 0,
+                                 "error": "Rate-limit wait exceeds evaluation budget"})
+            if stop_on_error:
+                break
             continue
         if wait:
             pause(wait)
@@ -182,8 +199,18 @@ def run(tickets, method, env, pause, progress=None):
                 timeout=timeout, retry_budget=budget, on_attempt=on_attempt, on_headers=rate_window.observe)
             results.extend((category, confidence, provider + ":" + model + ":batch-v1", "")
                            for category, confidence in answers)
+            if request_outcome is not None:
+                request_outcome({"number": number + 1, "status": "success",
+                                 "tickets": len(items), "attempts": attempts - first_attempt})
         except LLMError as exc:
             results.extend(("FEHLER", 0.0, provider + ":" + model + ":batch-v1", str(exc))
                            for _ in items)
+            if request_outcome is not None:
+                request_outcome({"number": number + 1, "status": "failed",
+                                 "tickets": len(items), "attempts": attempts - first_attempt,
+                                 "error": str(exc)[:200]})
+            emit()
+            if stop_on_error:
+                break
         emit()
     return results
