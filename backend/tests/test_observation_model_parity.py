@@ -12,6 +12,7 @@ from urllib.error import HTTPError
 from urllib.request import Request
 
 from backend.llms.local_catalog import CATALOG
+from backend.tests.fixtures import active_selection
 from backend.observation import dashboard, store, tracing
 from backend.observation.database import initialize_database, load_config
 from backend.observation.integration import install_evaluation
@@ -32,6 +33,7 @@ class ObservationModelParityTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+        active_selection(self, self.root)
         self.db = self.root / 'isolated.sqlite'
         self.wrong_db = self.root / 'wrong.sqlite'
         self.config = {
@@ -167,7 +169,7 @@ class ObservationModelParityTests(unittest.TestCase):
     def test_manual_selector_only_offers_three_active_models(self):
         active = {('gemini', 'gemini-3.5-flash-lite'),
                   ('openai', 'gpt-4.1'),
-                  ('local', CATALOG[1]['model'])}
+                  ('local', CATALOG[0]['model'])}
         with patch.object(dashboard, 'test_environment', return_value=self.env):
             config = dashboard.observation_config()
             options = {(item['id'], item['model']) for item in config['llms']}
@@ -177,8 +179,8 @@ class ObservationModelParityTests(unittest.TestCase):
             for provider, model in set(self.models) - active:
                 with self.assertRaises(ValueError):
                     dashboard.selected_model(provider, model)
-            self.assertEqual(config['request_limits'][CATALOG[1]['model']]['context_tokens'], 8192)
-            self.assertIn(CATALOG[1]['label'], dashboard.display_model('local', CATALOG[1]['model']))
+            self.assertEqual(config['request_limits'][CATALOG[0]['model']]['context_tokens'], 8192)
+            self.assertIn(CATALOG[0]['label'], dashboard.display_model('local', CATALOG[0]['model']))
 
     def test_archived_transport_can_still_dispatch_all_eight_when_explicitly_injected(self):
         from backend.llms.registry import model_configuration
@@ -219,7 +221,7 @@ class ObservationModelParityTests(unittest.TestCase):
             raise HTTPError(request.full_url, 503, 'Busy', {}, BytesIO(b'{"error":{"message":"Busy"}}'))
         with patch.object(dashboard, 'test_environment', return_value=self.env), patch('urllib.request.urlopen', side_effect=opener):
             with self.assertRaises(dashboard.ProviderTestError) as caught:
-                dashboard.send_test('local', CATALOG[1]['model'], 'test')
+                dashboard.send_test('local', CATALOG[0]['model'], 'test')
         self.assertEqual(caught.exception.details['_observation']['http_status'], 503)
         self.assertIn('error', patches[0])
 
