@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Shoply — Classification V3 Conversation</title>
+  <link rel="stylesheet" href="chat.css?v=rollback-chat-composer-20261126">
+  <script src="../runtime-config.js"></script>
+</head>
+<body>
+<main>
+  <section class="conversation" id="scroll">
+    <div class="messages" id="messages" role="log" aria-live="polite"></div>
+  </section>
+  <div class="composer-wrap" id="chat-composer">
+    <div class="chat-examples" aria-label="Example support tickets">
+      <span>Example tickets</span>
+      <div id="chat-example-buttons" class="chat-example-buttons"></div>
+    </div>
+    <form class="composer" id="form">
+      <textarea id="input" rows="1" maxlength="4000" placeholder="Type your message…"
+                aria-label="Your message" required></textarea>
+      <div class="tools">
+        <span id="send-status" class="send-status" role="status"></span>
+        <button id="send" class="send" type="submit" aria-label="Send message">↑</button>
+      </div>
+    </form>
+  </div>
+</main>
+<script src="chat.js?v=classification-priority-20261126"></script>
+</body>
+</html>

@@ -7,7 +7,7 @@ const localHost = ["localhost", "127.0.0.1"].includes(window.location.hostname);
 const API_BASE_URL = window.APP_CONFIG?.apiBaseUrl ||
   (localHost ? "http://127.0.0.1:8001" : "/api");
 
-const MIN_MESSAGE_LENGTH = 10;
+const MIN_MESSAGE_LENGTH = 1;
 
 // Backend status values and how we show them.
 const STATUS_HUMAN_REVIEW = "human_review";
@@ -28,13 +28,15 @@ const CATEGORIES = [
 
 // Development helper: one example ticket per backend category, for the buttons under the form.
 const EXAMPLE_TICKETS = [
-  { label: "Shipping", text: "Where is my delivery? My package was supposed to arrive three days ago." },
-  { label: "Returns", text: "I want a refund, my item arrived damaged and I need to return it." },
-  { label: "Billing", text: "My payment failed and my card was charged twice, please check my payment." },
-  { label: "Orders", text: "I want to cancel my order, please cancel the purchase." },
-  { label: "Account", text: "I cannot log in to my account, I forgot my password." },
-  // Unclear text: the backend is unsure, so the ticket lands in Human Review.
-  { label: "Human Review", text: "Something is odd, I do not know what to say here." },
+  { label: "ACCOUNT", text: "I cannot sign in to my account because I forgot my password." },
+  { label: "ORDER", text: "I placed an order yesterday and would like to cancel it." },
+  { label: "INVOICE", text: "Could you send me the invoice for my recent purchase?" },
+  { label: "CONTACT", text: "How can I contact a customer service representative?" },
+  { label: "PAYMENT", text: "My card payment was declined, but the amount was deducted." },
+  { label: "FEEDBACK", text: "I would like to share feedback about my shopping experience." },
+  { label: "REFUND", text: "I returned the damaged product and would like to know when my refund will arrive." },
+  { label: "DELIVERY", text: "My order was due to arrive yesterday, but I have not received it." },
+  { label: "SHIPPING", text: "Has my order been shipped, and can I get a tracking number?" },
 ];
 
 const state = {
@@ -50,7 +52,6 @@ const successDetail = document.getElementById("success-detail");
 const classifiedList = document.getElementById("classified-list");
 const reviewList = document.getElementById("review-list");
 const backendStatus = document.getElementById("backend-status");
-const reloadButton = document.getElementById("reload-button");
 
 const evaluationLink = document.getElementById("evaluation-monitoring-link");
 // Use the local evaluation service on loopback; deployed sites use their gateway.
@@ -121,7 +122,8 @@ function setBackendStatus(state, text) {
 async function submitTicket(message) {
   const result = await apiRequest("/classify", {
     method: "POST",
-    body: JSON.stringify({ text: message }),
+    // Server applies the persisted Classification-only primary/fallback sequence.
+    body: JSON.stringify({text: message}),
   });
   return toTicket(result);
 }
@@ -134,6 +136,7 @@ function toTicket(result) {
     category: result.category,
     confidence: Math.round(result.confidence * 100), // 0.62 -> 62 (%)
     status: result.status,
+    modelVersion: typeof result.model_version === "string" ? result.model_version : null,
     customerReply: result.customer_reply, // needed again when the ticket is corrected
   };
 }
@@ -172,6 +175,23 @@ function createChip(label, value) {
   return chip;
 }
 
+// Resolve the exact backend model identifier to a short, human-readable label.
+// Never infer the model from the current Settings selection: tickets can use fallbacks.
+const MODEL_LABELS = Object.freeze({
+  "local:mlx-community/Qwen3-4B-Instruct-2507-4bit": "Qwen3 4B",
+  "local:mlx-community/gemma-3-text-4b-it-4bit": "Gemma 3 4B",
+  "local:mlx-community/Phi-4-mini-instruct-4bit": "Phi-4 Mini",
+  "local:mlx-community/Llama-3.2-3B-Instruct-4bit": "Llama 3.2 3B",
+  "openai:gpt-4.1-mini": "GPT-4.1 mini",
+  "openai:gpt-4.1": "GPT-4.1",
+  "gemini:gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite",
+  "gemini:gemini-3.1-flash-lite": "Gemini 3.1 Flash-Lite",
+});
+function formatModelName(modelVersion) {
+  if (typeof modelVersion !== "string" || !modelVersion.trim()) return null;
+  return MODEL_LABELS[modelVersion] || modelVersion;
+}
+
 function createTicketCard(ticket) {
   const card = document.createElement("li");
   card.className = "ticket";
@@ -189,11 +209,14 @@ function createTicketCard(ticket) {
 
   const category = createChip("Category", ticket.category);
   const confidence = createChip("Confidence", ticket.confidence == null ? null : `${ticket.confidence}%`);
+  const model = createChip("Model", formatModelName(ticket.modelVersion));
+  model.classList.add("chip-model");
+  model.title = ticket.modelVersion || "Model not recorded";
 
-  // Chips sit on the right side of the header row to keep the card short.
+  // All ticket states, including Human Review, show the model that actually classified it.
   const chips = document.createElement("div");
   chips.className = "ticket-chips";
-  chips.append(category, confidence, badge);
+  chips.append(category, confidence, model, badge);
 
   head.append(id, chips);
 
@@ -371,9 +394,8 @@ renderDashboard();
 checkBackendHealth();
 reloadTickets();
 
-// Loads the saved tickets and shows them. Used on page open and by the Reload button.
+// Loads saved tickets on page open, when a classification completes and after review.
 async function reloadTickets() {
-  reloadButton.disabled = true;
   try {
     await loadTickets();
     renderDashboard();
@@ -384,12 +406,16 @@ async function reloadTickets() {
     renderDashboard();
     renderList(classifiedList, [], error.message, true);
     renderList(reviewList, [], error.message, true);
-  } finally {
-    reloadButton.disabled = false;
   }
 }
 
-reloadButton.addEventListener("click", () => {
-  checkBackendHealth();
-  reloadTickets();
+messageInput.addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    form.requestSubmit();
+  }
+});
+window.addEventListener('message', event => {
+  if (event.origin === window.location.origin &&
+      event.data?.type === 'rollback-classification-updated') reloadTickets();
 });
