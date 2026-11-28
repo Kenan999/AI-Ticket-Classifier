@@ -5,11 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
 <title>Shoply</title>
-<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="styles.css?v=staff-nav-20261126">
 </head>
 <body>
-  <div class="promo-bar">Free shipping on orders over $50</div>
-
   <header class="site-header">
     <a class="logo" href="#" aria-label="Shoply home">
       <svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true">
@@ -25,9 +23,13 @@
     <div class="screen-wrap">
       <p class="screen-label">Screen 1 · Customer</p>
       <section class="screen screen-customer" aria-labelledby="consumer-title">
-        <h2 id="consumer-title">Contact support</h2>
-        <p class="hint">Something wrong with your order? Tell us and we'll take a look.</p>
-
+        <div class="customer-header">
+          <h2 id="consumer-title">Contact support</h2>
+        </div>
+        <p class="hint">Type your message or choose an example ticket below.</p>
+        <!-- Legacy form remains hidden only for staff-dashboard JavaScript compatibility.
+             Customer messages are sent through the visible conversation interface. -->
+        <div id="ticket-panel" class="customer-tab-panel" hidden aria-hidden="true">
         <form id="ticket-form" novalidate>
           <label for="ticket-message">Describe your issue</label>
           <textarea
@@ -52,6 +54,10 @@
             <span id="success-detail" class="success-detail"></span>
           </div>
         </form>
+        </div>
+        <div id="chat-panel" class="customer-tab-panel" aria-label="Customer conversation">
+          <iframe class="customer-chat-frame" src="customer-chat/index.html?v=rollback-review-suggestion-20261126" title="Classification conversation" loading="eager"></iframe>
+        </div>
       </section>
     </div>
 
@@ -62,19 +68,43 @@
         <div class="staff-head">
           <h2 id="dashboard-title">Customer Support Dashboard</h2>
           <div class="staff-pills">
-            <button type="button" id="reload-button" class="reload-btn">Reload</button>
+            <button type="button" id="staff-dashboard-tab" class="reload-btn staff-nav-button" aria-pressed="true" aria-controls="staff-classified-section staff-review-section">Support Dashboard</button>
+            <button type="button" id="staff-settings-tab" class="reload-btn staff-nav-button" aria-pressed="false" aria-expanded="false" aria-controls="staff-settings-panel">LLM Settings</button>
             <a id="evaluation-monitoring-link" class="reload-btn evaluation-link"
                target="_blank" rel="noopener" hidden>AI Operations</a>
             <span id="backend-status" class="staff-pill" data-state="checking">Backend: checking…</span>
           </div>
         </div>
 
-        <div class="dash-section dash-classified">
+        <section id="staff-settings-panel" class="staff-settings-panel" hidden aria-labelledby="classification-priority-heading">
+          <div class="staff-priority-heading">
+            <span class="staff-priority-eyebrow">Classification only</span>
+            <h3 id="classification-priority-heading">LLM priority &amp; fallback</h3>
+            <p class="staff-settings-note">Only connected models appear here. Drag left or right to set priority: the leftmost is primary, then each model to its right is the next fallback.</p>
+          </div>
+          <ol id="classification-priority-list" class="staff-priority-list" aria-label="Classification model priority"></ol>
+          <div class="staff-priority-footer">
+            <button type="button" class="staff-priority-save" id="classification-priority-save" disabled>Save priority</button>
+            <span id="classification-priority-status" class="staff-priority-feedback" role="status" aria-live="polite">Loading classification priority…</span>
+          </div>
+          <p id="classification-priority-error" class="staff-priority-error" role="alert" hidden></p>
+          <section class="staff-api-status" aria-labelledby="staff-api-heading">
+            <div class="staff-api-heading">
+              <div><h3 id="staff-api-heading">Model connectivity</h3>
+                <p class="staff-settings-note">All registered models · metadata check, not a test inference</p></div>
+              <button type="button" id="staff-api-refresh" class="staff-api-refresh" aria-label="Refresh model connection status" title="Refresh model connection status"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.2 5.5"/><path d="M20 4v7h-7"/></svg></button>
+            </div>
+            <p id="staff-api-status-summary" class="staff-api-summary" role="status">Checking model connections…</p>
+            <div id="staff-api-status-list" class="staff-api-status-list" role="list"></div>
+            <p id="staff-api-checked" class="staff-api-checked"></p>
+          </section>
+        </section>
+<div id="staff-classified-section" class="dash-section dash-classified">
           <h3>Classified Tickets <span id="classified-count" class="count">0</span></h3>
           <ul id="classified-list" class="ticket-list"></ul>
         </div>
 
-        <div class="dash-section dash-review">
+        <div id="staff-review-section" class="dash-section dash-review">
           <h3>Human Review <span id="review-count" class="count">0</span></h3>
           <ul id="review-list" class="ticket-list"></ul>
         </div>
@@ -83,6 +113,7 @@
   </main>
 
   <script src="runtime-config.js?v=team-evaluation"></script>
-  <script src="app.js"></script>
+  <script src="app.js?v=staff-nav-20261126"></script>
+<script src="settings/model-settings.js?v=staff-nav-20261126"></script>
 </body>
 </html>

@@ -1,3 +1,2 @@
-// Optional overrides for nonstandard setups; defaults work locally and on the server.
-// The downloaded testing starter serves its own version without changing this file.
-window.APP_CONFIG = Object.freeze({});
+// Independent classification services for V1
+window.APP_CONFIG = Object.freeze({apiBaseUrl:'http://127.0.0.1:8041',evaluationUrl:'http://127.0.0.1:8521'});
