@@ -9,7 +9,7 @@ from unittest.mock import patch
 from urllib.error import URLError
 
 from backend.app import create_app
-from backend.keyword_classifier import CATEGORY_GUIDANCE, MODEL_VERSION
+from backend.core.categories import CATEGORY_GUIDANCE
 from backend.llms.gemini import (
     DEFAULT_CATEGORIES, LLMError, classify_with_gemini, configured_categories,
 )
@@ -111,7 +111,7 @@ class GeminiTests(unittest.TestCase):
     def test_evaluation_uses_the_selected_gemini_prompt(self):
         for version in ("V1", "V2", "V3"):
             template = f"{version} example for {{categories}}."
-            with self.subTest(version=version), patch.dict(PROMPTS[version], {"gemini": template}):
+            with self.subTest(version=version), patch.dict(PROMPTS, {version: template}):
                 expected = render_prompt(
                     version, "gemini", DEFAULT_CATEGORIES, category_guidance=CATEGORY_GUIDANCE,
                 )
@@ -219,7 +219,7 @@ class GeminiTests(unittest.TestCase):
             self.assertEqual(len(result), 5)
             self.assertEqual({ticket["category"] for ticket in result}, set(labels))
 
-    def test_fallback_when_gemini_unavailable(self):
+    def test_gemini_failure_does_not_fabricate_a_fallback_classification(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = create_app(review_path=Path(tmp) / "reviews.csv")
             with patch.dict(os.environ, {
@@ -230,9 +230,9 @@ class GeminiTests(unittest.TestCase):
                     response = app.test_client().post("/classify", json={
                         "text": "My package has not arrived",
                     })
-            self.assertEqual(response.status_code, 200)
-            self.assertEqual(response.json["category"], "DELIVERY")
-            self.assertEqual(response.json["model_version"], MODEL_VERSION)
+            self.assertEqual(response.status_code, 502)
+            self.assertEqual(response.json["error"]["code"], "provider_unavailable")
+            self.assertEqual(app.test_client().get("/cases").json, [])
 
 
 if __name__ == "__main__":

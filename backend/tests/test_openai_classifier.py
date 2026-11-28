@@ -9,7 +9,6 @@ from unittest.mock import patch
 from urllib.error import URLError
 
 from backend.app import create_app
-from backend.keyword_classifier import MODEL_VERSION
 from backend.llms.gemini import LLMError
 from backend.llms.openai import classify_with_openai, MAX_RESPONSE_BYTES
 
@@ -37,6 +36,11 @@ class OpenAIIntegrationTests(unittest.TestCase):
     def classify(self):
         return self.client.post("/classify", json={"text": "My package has not arrived"})
 
+    def assert_unavailable_without_case(self, result):
+        self.assertEqual(result.status_code, 502)
+        self.assertEqual(result.json["error"]["code"], "provider_unavailable")
+        self.assertEqual(self.client.get("/cases").json, [])
+
     def test_route_calls_adapter_and_persists_valid_result(self):
         def fake_open(req, timeout):
             self.assertEqual(req.full_url, "https://api.openai.com/v1/chat/completions")
@@ -63,38 +67,38 @@ class OpenAIIntegrationTests(unittest.TestCase):
         with patch("backend.llms.openai.urlopen") as request:
             result = self.classify()
         request.assert_not_called()
-        self.assertEqual(result.json["model_version"], MODEL_VERSION)
+        self.assert_unavailable_without_case(result)
 
-    def test_baseline_never_calls_openai_even_with_key(self):
-        os.environ["LLM_PROVIDER"] = "baseline"
-        with patch("backend.llms.openai.urlopen") as request:
-            result = self.classify()
+    def test_unsupported_baseline_is_rejected_before_model_or_storage(self):
+        with patch("backend.llms.openai.urlopen") as request, patch("backend.app.classify_with_local") as local:
+            result = self.client.post("/classify", json={"text": "My parcel is missing", "provider": "baseline"})
         request.assert_not_called()
-        self.assertEqual(result.json["model_version"], MODEL_VERSION)
+        local.assert_not_called()
+        self.assertEqual(result.status_code, 400)
+        self.assertEqual(result.json["error"]["code"], "invalid_provider")
+        self.assertEqual(self.client.get("/cases").json, [])
 
-    def test_network_failure_falls_back_without_logging_secrets(self):
+    def test_network_failure_returns_error_without_logging_secrets(self):
         with patch("backend.llms.openai.urlopen", side_effect=URLError("test-placeholder")):
             with self.assertLogs(self.app.logger, level="WARNING") as logs:
                 result = self.classify()
-        self.assertEqual(result.status_code, 200)
-        self.assertEqual(result.json["category"], "DELIVERY")
-        self.assertEqual(result.json["model_version"], MODEL_VERSION)
+        self.assert_unavailable_without_case(result)
         self.assertNotIn("test-placeholder", " ".join(logs.output))
 
-    def test_bad_provider_output_falls_back(self):
+    def test_bad_provider_output_is_rejected_without_case(self):
         for category, confidence in [("Unknown", .9), ("ACCOUNT", True),
                                      ("ACCOUNT", -1), ("ACCOUNT", 2), ("ACCOUNT", "high")]:
             with self.subTest(category=category, confidence=confidence):
                 with patch("backend.llms.openai.urlopen", return_value=response(category, confidence)):
                     result = self.classify()
-                self.assertEqual(result.json["model_version"], MODEL_VERSION)
+                self.assert_unavailable_without_case(result)
 
-    def test_malformed_or_oversized_response_falls_back(self):
+    def test_malformed_or_oversized_response_is_rejected_without_case(self):
         for body in [b"not json", b"{}", b"x" * (MAX_RESPONSE_BYTES + 1)]:
             with self.subTest(size=len(body)):
                 with patch("backend.llms.openai.urlopen", return_value=io.BytesIO(body)):
                     result = self.classify()
-                self.assertEqual(result.json["model_version"], MODEL_VERSION)
+                self.assert_unavailable_without_case(result)
 
     def test_low_confidence_requires_human_review(self):
         with patch("backend.llms.openai.urlopen", return_value=response(confidence=.2)):
@@ -107,7 +111,7 @@ class OpenAIIntegrationTests(unittest.TestCase):
         with patch("backend.llms.openai.urlopen") as request:
             result = self.classify()
         request.assert_not_called()
-        self.assertEqual(result.json["model_version"], MODEL_VERSION)
+        self.assert_unavailable_without_case(result)
 
 
 if __name__ == "__main__":

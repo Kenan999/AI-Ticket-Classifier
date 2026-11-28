@@ -8,8 +8,9 @@ import unittest
 from unittest.mock import patch
 
 from backend.app import create_app
-from backend.keyword_classifier import CATEGORY_GUIDANCE, DATASET_CATEGORIES, PredictionResult
+from backend.core.categories import CATEGORY_GUIDANCE, DATASET_CATEGORIES, PredictionResult
 from backend.llms.gemini import LLMError
+from backend.llms.prompts import GUIDANCE_BY_VERSION
 from backend.evaluation import evaluate
 
 
@@ -33,6 +34,9 @@ class ProviderSelectionTests(unittest.TestCase):
                                  PredictionResult('DELIVERY', .9, 'gemini:gemini-3.1-flash-lite'))
         self.openai = self.openai_patch.start(); self.addCleanup(self.openai_patch.stop)
         self.gemini = self.gemini_patch.start(); self.addCleanup(self.gemini_patch.stop)
+        local_patch = patch('backend.app.classify_with_local', return_value=
+                            PredictionResult('DELIVERY', .9, 'local:fixture'))
+        self.local = local_patch.start(); self.addCleanup(local_patch.stop)
 
     def send(self, **values):
         return self.client.post('/classify', json={'text': 'My package has not arrived.', **values})
@@ -40,26 +44,25 @@ class ProviderSelectionTests(unittest.TestCase):
     def test_provider_list_is_safe_and_does_not_call_cloud(self):
         response = self.client.get('/providers', headers={'Origin': 'http://localhost:8000'})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json, {
-            'default_provider': 'openai',
-            'providers': [
-                {'id': 'baseline', 'label': 'Local rules', 'configured': True},
-                {'id': 'openai', 'label': 'OpenAI', 'configured': True},
-                {'id': 'gemini', 'label': 'Gemini', 'configured': True},
-            ],
-        })
+        self.assertEqual(response.json['default_provider'], 'openai')
+        entries = response.json['providers']
+        self.assertEqual([entry['id'] for entry in entries], ['openai', 'local', 'gemini'])
+        self.assertEqual([entry['configured'] for entry in entries], [True, True, True])
+        self.assertEqual(entries[0]['label'], 'OpenAI')
+        self.assertTrue(entries[1]['label'].startswith('Local'))
+        self.assertEqual(entries[2]['label'], 'Gemini')
         self.assertNotIn('test-secret', response.get_data(as_text=True))
         self.assertEqual(response.headers['Cache-Control'], 'no-store')
         self.assertEqual(response.headers['Access-Control-Allow-Origin'], 'http://localhost:8000')
         self.openai.assert_not_called(); self.gemini.assert_not_called()
         with patch.dict(os.environ, {'OPENAI_API_KEY': ' ', 'GEMINI_API_KEY': ''}):
             entries = self.client.get('/providers').json['providers']
-            self.assertEqual([p['configured'] for p in entries], [True, False, False])
+            self.assertEqual([p['configured'] for p in entries], [False, True, False])
 
     def test_each_selection_routes_and_persists_without_changing_default(self):
-        for provider in ('gemini', 'baseline', 'openai'):
+        for provider in ('gemini', 'local', 'openai'):
             with self.subTest(provider=provider):
-                self.openai.reset_mock(); self.gemini.reset_mock()
+                self.openai.reset_mock(); self.gemini.reset_mock(); self.local.reset_mock()
                 response = self.send(provider=provider)
                 self.assertEqual(response.status_code, 200)
                 result = response.json
@@ -68,6 +71,7 @@ class ProviderSelectionTests(unittest.TestCase):
                 self.assertFalse(result['fallback_used'])
                 self.assertEqual(self.openai.call_count, int(provider == 'openai'))
                 self.assertEqual(self.gemini.call_count, int(provider == 'gemini'))
+                self.assertEqual(self.local.call_count, int(provider == 'local'))
                 self.assertEqual(self.client.get('/case/'+result['ticket_id']).json, result)
                 self.assertEqual(os.environ['LLM_PROVIDER'], 'openai')
                 self.assertEqual(self.client.get('/providers').json['default_provider'], 'openai')
@@ -75,7 +79,7 @@ class ProviderSelectionTests(unittest.TestCase):
         self.assertEqual(len(restarted.test_client().get('/cases').json), 3)
 
     def test_invalid_provider_neither_calls_cloud_nor_saves_case(self):
-        for value in (None, [], {}, True, 1, '', 'unknown', 'OpenAI', ' openai '):
+        for value in (None, [], {}, True, 1, '', 'baseline', 'unknown', 'OpenAI', ' openai '):
             with self.subTest(value=value):
                 response = self.send(provider=value)
                 self.assertEqual(response.status_code, 400)
@@ -103,17 +107,19 @@ class ProviderSelectionTests(unittest.TestCase):
                 self.assertNotIn('test-secret', response.get_data(as_text=True)+' '.join(logs.output))
         self.assertEqual(self.client.get('/cases').json, [])
 
-    def test_omitting_provider_uses_default_and_retains_visible_fallback(self):
+    def test_omitting_provider_uses_default_and_reports_failure_without_fallback(self):
         response = self.send()
         self.assertEqual(response.json['provider'], 'openai')
         self.openai.assert_called_once()
+        stored = self.client.get('/cases').json
         self.openai.side_effect = LLMError('offline')
         with self.assertLogs(self.app.logger, level='WARNING'):
-            result = self.send().json
-        self.assertEqual(result['requested_provider'], 'openai')
-        self.assertEqual(result['provider'], 'baseline')
-        self.assertTrue(result['fallback_used'])
-        self.assertEqual(self.client.get('/case/'+result['ticket_id']).json, result)
+            failed = self.send()
+        self.assertEqual(failed.status_code, 502)
+        self.assertEqual(failed.json['error']['code'], 'provider_unavailable')
+        self.assertEqual(self.client.get('/cases').json, stored)
+        self.gemini.assert_not_called()
+        self.local.assert_not_called()
 
     def test_second_client_keeps_its_default_after_first_client_selects(self):
         self.send(provider='gemini')
@@ -150,10 +156,14 @@ class ProviderSelectionTests(unittest.TestCase):
                 })
                 self.assertNotIn('server-secret', response.get_data(as_text=True))
 
-    def test_invalid_server_default_matches_baseline_behavior(self):
+    def test_invalid_server_default_uses_the_local_model(self):
         with patch.dict(os.environ, {'LLM_PROVIDER': 'unknown'}):
-            self.assertEqual(self.client.get('/providers').json['default_provider'], 'baseline')
-            self.assertEqual(self.send().json['provider'], 'baseline')
+            self.assertEqual(self.client.get('/providers').json['default_provider'], 'local')
+            result = self.send()
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.json['provider'], 'local')
+            self.assertFalse(result.json['fallback_used'])
+        self.local.assert_called_once()
         self.openai.assert_not_called(); self.gemini.assert_not_called()
 
 
@@ -180,11 +190,6 @@ class VersionedEvaluationTests(unittest.TestCase):
                     ), patch(urlopen, return_value=io.BytesIO(json.dumps(payload).encode())) as send:
                         rows = evaluate.run_evaluation([ticket], provider=f"{provider}-{version.lower()}")
 
-                    if version in ("V2", "V3"):
-                        send.assert_not_called()
-                        self.assertIn("not configured", rows[0]["error"])
-                        self.assertFalse(rows[0]["correct"])
-                        continue
                     send.assert_called_once()
                     request = json.loads(send.call_args.args[0].data)
                     if provider == "gemini":
@@ -192,7 +197,7 @@ class VersionedEvaluationTests(unittest.TestCase):
                     else:
                         instructions = request["messages"][0]["content"]
                     self.assertIn(json.dumps(DATASET_CATEGORIES), instructions)
-                    self.assertEqual(instructions.count(CATEGORY_GUIDANCE), 1)
+                    self.assertEqual(instructions.count(GUIDANCE_BY_VERSION.get(version, CATEGORY_GUIDANCE)), 1)
                     self.assertEqual(rows[0]["prompt_version"], version)
                     self.assertEqual(rows[0]["predicted"], category)
                     self.assertTrue(rows[0]["correct"])
