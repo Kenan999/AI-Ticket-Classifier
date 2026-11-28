@@ -49,3 +49,5 @@ Unknown model overrides retain unknown provenance. Cloud aliases do not establis
 an exact immutable provider revision. Existing records are not retroactively filled.
 This records configuration declarations; it does not train a model or verify an
 adapter was loaded. Restart services after changing configuration.
+
+Die lokale Phasenprojektion kennt zusätzlich `energy_wh`: nur für lokale Modelle, geschätzt als (angenommene Watt × prognostizierte Sekunden/Ticket bei einer Anfrage) / 3.600. Cloud-Modelle geben `None` zurück. Die Leistung wird nicht gemessen; bei mehreren gleichzeitigen Anfragen fehlt eine Verbrauchsmessung.

@@ -14,9 +14,10 @@ from pathlib import Path
 from .simulator import available_models
 
 ROOT = Path(__file__).resolve().parents[2]
+# Single current functional-check suite. The older "Original run" file remains
+# on disk but is not shown or selected in the UI.
 SOURCES = {
-    "Latest recheck": ROOT / "results/verification-all-models-recheck/features.json",
-    "Original run": ROOT / "results/verification-all-models/features.json",
+    "current": ROOT / "results/verification-all-models-recheck/features.json",
 }
 CHECKS = {
     "Normal conversation": (
@@ -43,11 +44,11 @@ SCENARIOS = {
 PHASES = ("Phase 1", "Phase 2", "Phase 3")
 
 
-def load_evidence(run="Latest recheck", *, path=None):
+def load_evidence(*, path=None):
     """Read the saved functional suite only, with no provider calls or writes."""
-    if run not in SOURCES:
+    if not SOURCES:
         raise ValueError("Unknown evidence run")
-    source = Path(path) if path is not None else SOURCES[run]
+    source = Path(path) if path is not None else next(iter(SOURCES.values()))
     document = json.loads(source.read_text(encoding="utf-8"))
     if not isinstance(document, dict) or not isinstance(document.get("models"), list):
         raise ValueError("Invalid functional verification report")
@@ -132,7 +133,7 @@ def display_cells(rows, phase_names, *, picked_winners):
         for phase in phase_names:
             if phase not in PHASES:
                 raise ValueError("Unknown phase")
-            measured = phase == "Phase 1" and model["status"] == "Measured"
+            measured = phase == "Phase 3" and model["status"] == "Measured"
             if measured:
                 winner = ("★ Best cloud" if any(
                     r["key"] == model["key"] for r in picked_winners["cloud"])
@@ -143,7 +144,7 @@ def display_cells(rows, phase_names, *, picked_winners):
                 status = winner or "Measured"
             else:
                 winner = ""
-                status = ("Unmeasured" if phase != "Phase 1"
+                status = ("Unmeasured" if phase != "Phase 3"
                           else model["status"])
                 result = "—"
             results.append({
@@ -157,8 +158,8 @@ def display_cells(rows, phase_names, *, picked_winners):
                 "Detail": (
                     "Recorded functional I/O checks; not accuracy on real customer tickets"
                     if measured else
-                    "No verified LLM-level adaptation or ticket-rollout result"
-                    if phase != "Phase 1" else
+                    "No comparable measured run for this phase"
+                    if phase != "Phase 3" else
                     "No comparable complete I/O check suite for this model"
                 ),
             })
