@@ -23,9 +23,13 @@ class LocalInferenceHistoryControls(unittest.TestCase):
             "temperature": .7, "top_p": .8, "top_k": 4, "min_p": .1,
         }
         self.assertEqual(inference.validate("local", model, controls), controls)
+        # Saved per-model overrides intentionally take precedence over call-site
+        # defaults; the snapshot must reflect the effective transport payload.
+        _, config = inference.definition("local", model)
+        expected = {**controls, **config.get("inference", {})}
         payload = inference.apply("local", model, {"model": model, **controls})
         recorded = inference.requested("local", model, payload)
-        for key, value in controls.items():
+        for key, value in expected.items():
             self.assertEqual(recorded[key], value)
         for bad in [
             {"seed": -1}, {"seed": True}, {"seed": 2**32},
