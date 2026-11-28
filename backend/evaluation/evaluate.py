@@ -26,12 +26,21 @@ Starten aus dem Projekt-Root:
 import argparse
 import csv
 import os
+from backend.environment_config import ENV_PATH, project_settings, apply_project_env
+apply_project_env()
+from time import monotonic
+from backend.evaluation.cancel import EvaluationCancelled
+
+
+class EvaluationFailed(RuntimeError):
+    """A test stopped because one provider request exhausted its retries."""
+
 from pathlib import Path
 
 import pandas as pd
 
-from backend import keyword_classifier
-from backend.keyword_classifier import dataset_label_for, predict_ticket
+from backend.core.categories import dataset_label_for, CATEGORY_GUIDANCE
+from backend.evaluation.baseline import predict_ticket
 from backend.data.data_loader import load_dataset
 from backend.llms.gemini import (
     DEFAULT_MODEL,
@@ -46,7 +55,6 @@ from backend.llms.prompts import DEFAULT_PROMPT_VERSION, PROMPTS, PROVIDER_NAMES
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 RESULTS_DIR = PROJECT_ROOT / "results" / "evaluation"
-ENV_PATH = PROJECT_ROOT / "backend" / ".env"
 DATA_DIR = PROJECT_ROOT / "data" / "processed"
 
 # Auswertungs-Modi. "per_label" ist die Zahl der Tickets, die pro
@@ -77,11 +85,10 @@ SAMPLE_SEED = 42
 # Datei, damit ein Lauf nie das Ergebnis des anderen ueberschreibt.
 BASELINE = "baseline"
 GEMINI = "gemini"
+LOCAL = "local"
 PROVIDERS = {
-    BASELINE: {
-        "label": "Regeln (V0)",
-        "suffix": "v0",
-    },
+    BASELINE: {"label": "Regeln (V0)", "suffix": "v0"},
+    LOCAL: {"label": "Local model", "suffix": "local", "provider": LOCAL, "prompt_version": DEFAULT_PROMPT_VERSION},
     GEMINI: {
         "label": "Gemini (Standard)",
         "suffix": "gemini",
@@ -96,11 +103,57 @@ PROVIDERS = {
             "prompt_version": version,
         }
         for version, prompts in PROMPTS.items()
-        for provider in prompts
+        for provider in PROVIDER_NAMES
     },
 }
 
-# Nur diese Schluessel werden aus backend/.env uebernommen.
+# Explicit local-model methods keep comparison columns stable when the shared
+# interactive model changes. Existing aliases remain backwards compatible.
+from backend.llms.local_catalog import CATALOG
+for item in CATALOG:
+    for version in PROMPTS:
+        key = f"local-{item['id']}-{version.lower()}"
+        PROVIDERS[key] = {
+            "label": f"{item['label']} (Prompt {version})",
+            "suffix": f"local_{version.lower()}",
+            "provider": LOCAL, "prompt_version": version, "model": item["model"],
+        }
+
+# Cloud methods are also model-pinned: a new UI choice cannot overwrite the
+# existing default model's CSV, and a run keeps its model across retries.
+from backend.llms.local_catalog import model_configs
+from backend.llms.registry import default_model as registered_default_model
+
+
+def cloud_method_id(provider, model):
+    return provider + "-" + "".join(ch for ch in model.lower() if ch.isalnum())
+
+
+# Pin the legacy default labels to their actual models as well. Without this,
+# an unrelated GEMINI_MODEL/OPENAI_MODEL override could write another model's
+# predictions into the default model's historical CSV filename.
+for engine in ("gemini", "openai"):
+    for version in PROMPTS:
+        PROVIDERS[f"{engine}-{version.lower()}"]["model"] = registered_default_model(engine)
+PROVIDERS[GEMINI]["model"] = registered_default_model(GEMINI)
+
+for engine in ("gemini", "openai"):
+    for definition in model_configs(engine):
+        model = definition["model"]
+        if model == registered_default_model(engine):
+            continue
+        for version in PROMPTS:
+            key = cloud_method_id(engine, model) + "-" + version.lower()
+            PROVIDERS[key] = {
+                "label": f"{model} (Prompt {version})",
+                "suffix": (engine + "_" + "".join(ch if ch.isalnum() else "_" for ch in model)
+                           + "_" + version.lower()),
+                "provider": engine,
+                "prompt_version": version, "model": model,
+            }
+
+
+# Evaluation reads these keys from the same backend/.env.
 ENV_KEYS = (
     "GEMINI_API_KEY",
     "GEMINI_MODEL",
@@ -111,6 +164,9 @@ ENV_KEYS = (
     "EVALUATION_REQUEST_INTERVAL_SECONDS",
     "LLM_TIMEOUT_SECONDS",
     "LLM_CATEGORIES",
+    "LOCAL_LLM_MODEL",
+    "LOCAL_LLM_ENDPOINT",
+    "LOCAL_LLM_TIMEOUT_SECONDS",
 )
 
 FIELDNAMES = [
@@ -128,19 +184,9 @@ FIELDNAMES = [
 
 
 def load_env(path=ENV_PATH):
-    """Liest erlaubte Einstellungen. Prozessvariablen haben Vorrang."""
-    values = {}
-    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
-    for raw in lines:
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        name, value = line.split("=", 1)
-        name = name.strip()
-        if name in ENV_KEYS:
-            values[name] = value.strip().strip('"\'')
-    values.update({name: os.environ[name] for name in ENV_KEYS if name in os.environ})
-    from backend.llms.config import model_configuration
+    """Read the one project .env; explicit process environment has precedence."""
+    values = project_settings(path, keys=ENV_KEYS)
+    from backend.llms.registry import model_configuration
     for item in model_configuration(values)["llms"]:
         values[item["model_environment_variable"]] = item["model"]
     return values
@@ -151,7 +197,7 @@ def mode_number(mode):
     return list(MODES).index(mode) + 1
 
 
-def results_path(provider, mode, *, batch=False):
+def results_path(provider, mode, *, batch=False, model=None):
     """Ergebnisdatei: je Verfahren und Modus eine eigene.
 
     Beispiel: smoke + Regeln -> results/evaluation/01_smoke_v0.csv.
@@ -159,7 +205,19 @@ def results_path(provider, mode, *, batch=False):
     der Reihenfolge der Modi stehen. So ueberschreibt kein Lauf das
     Ergebnis eines anderen.
     """
-    suffix = PROVIDERS[provider]["suffix"]
+    method = PROVIDERS[provider]
+    suffix = method["suffix"]
+    if method.get("provider") == LOCAL:
+        from backend.llms.local.config import configured_model
+        fixed_model = method.get("model")
+        if fixed_model and model and fixed_model != model:
+            raise ValueError("Evaluation method and model do not match")
+        selected_model = fixed_model or model or configured_model()
+        item = next((item for item in CATALOG if item["model"] == selected_model), None)
+        if item is None:
+            raise ValueError("Unknown local evaluation model")
+        if item["id"] != "qwen3":
+            suffix += "_" + item["id"]
     if batch and provider != BASELINE:
         suffix += "_batch_v1"
     return RESULTS_DIR / f"{mode_number(mode):02d}_{mode}_{suffix}.csv"
@@ -261,11 +319,20 @@ def classify_ticket(text, provider=BASELINE, env=None):
     method = PROVIDERS[provider]
     if provider == BASELINE:
         prediction = predict_ticket(text)
-        return (prediction.category, prediction.confidence,
-                prediction.model_version, "")
+        return prediction.category, prediction.confidence, prediction.model_version, ""
 
-    env = env if env is not None else load_env()
+    env = dict(env if env is not None else load_env())
+    if method.get("model"):
+        engine_name = method["provider"]
+        env["LOCAL_LLM_MODEL" if engine_name == LOCAL else engine_name.upper() + "_MODEL"] = method["model"]
     name = method["provider"]
+    if name == "local":
+        from backend.llms.local import classify_with_local, DEFAULT_LOCAL_MODEL
+        try:
+            prediction = classify_with_local(text, categories=configured_categories(env.get("LLM_CATEGORIES", "")), model=env.get("LOCAL_LLM_MODEL", DEFAULT_LOCAL_MODEL), endpoint=env.get("LOCAL_LLM_ENDPOINT"), timeout=float(env.get("LOCAL_LLM_TIMEOUT_SECONDS", "30")), observation_source="evaluation", prompt_version=method["prompt_version"])
+            return prediction.category, prediction.confidence, prediction.model_version, ""
+        except (LLMError, ValueError, OverflowError) as exc:
+            return "FEHLER", 0.0, "local:" + env.get("LOCAL_LLM_MODEL", DEFAULT_LOCAL_MODEL), type(exc).__name__
     if name == "openai":
         adapter, default_model = classify_with_openai, DEFAULT_OPENAI_MODEL
     else:
@@ -284,7 +351,7 @@ def classify_ticket(text, provider=BASELINE, env=None):
         if name == GEMINI:
             prompt_options["instructions"] = render_prompt(
                 prompt_version, name, categories,
-                category_guidance=keyword_classifier.CATEGORY_GUIDANCE,
+                category_guidance=CATEGORY_GUIDANCE,
             )
         prediction = adapter(
             text,
@@ -297,31 +364,129 @@ def classify_ticket(text, provider=BASELINE, env=None):
         )
     except (LLMError, ValueError, OverflowError) as exc:
         # Nie den Tickettext oder den Key mit ausgeben.
-        return ("FEHLER", 0.0, f"{name}:nicht erreichbar", str(exc))
+        return ("FEHLER", 0.0, f"{name}:" + env.get(f"{prefix}_MODEL", default_model), str(exc))
     return (prediction.category, prediction.confidence,
             prediction.model_version, "")
 
 
-def run_evaluation(tickets, provider=BASELINE, *, batch=False, progress=None):
+def run_evaluation(tickets, provider=BASELINE, *, batch=False, progress=None, environment=None,
+                   mode=None, cancel_requested=None, fail_fast=False, request_outcome=None):
+    """Run with one frozen model and one observation group, including direct CLI use."""
+    from backend.observation.tracing import _run, observed_call, run_scope
+    method = PROVIDERS[provider]
+    env = {} if provider == BASELINE else dict(environment if environment is not None else load_env())
+    if method.get("model"):
+        engine_name = method["provider"]
+        env["LOCAL_LLM_MODEL" if engine_name == LOCAL else engine_name.upper() + "_MODEL"] = method["model"]
+    if batch and method.get("provider") in ("openai", "gemini"):
+        # Share the install lock with AI Operations; both entry points are idempotent.
+        from backend.observation.integration import _install_lock
+        from backend.evaluation import batching
+        with _install_lock:
+            if not getattr(batching.request_batch, "_observation_wrapped", False):
+                batching.request_batch = observed_call(batching.request_batch)
+    engine = method.get("provider")
+    model_key = "LOCAL_LLM_MODEL" if engine == LOCAL else str(engine).upper() + "_MODEL"
+    if engine == LOCAL:
+        from backend.llms.local.config import configured_model, configured_endpoint
+        env.setdefault(model_key, configured_model())
+        env.setdefault("LOCAL_LLM_ENDPOINT", configured_endpoint())
+    elif engine in ("openai", "gemini"):
+        env.setdefault(model_key, DEFAULT_OPENAI_MODEL if engine == "openai" else DEFAULT_MODEL)
+    metadata = {"method": provider, "prompt_version": method.get("prompt_version"),
+                "model": env.get(model_key), "run_kind": "loop" if len(tickets) > 1 else "single",
+                "ticket_count": len(tickets), "batch": batch}
+
+    def execute(state):
+        if state is not None:
+            state.setdefault("ticket_ids", [ticket.get("ticket_id") for ticket in tickets])
+            for key, value in metadata.items():
+                state.setdefault("metadata", {}).setdefault(key, value)
+        from backend.evaluation import history
+        archive_id = history.start(provider, method, env, batch, tickets, state, mode)
+        archive_token = history.active_run.set(archive_id)
+        try:
+            result = _run_evaluation(tickets, provider=provider, batch=batch, progress=progress,
+                                    environment=env, archive_id=archive_id,
+                                    cancel_requested=cancel_requested, fail_fast=fail_fast,
+                                    request_outcome=request_outcome)
+        except EvaluationFailed as exc:
+            history.finish(archive_id, "failed", str(exc)[:240])
+            raise
+        except EvaluationCancelled:
+            history.finish(archive_id, "cancelled", "User requested stop")
+            raise
+        except BaseException as exc:
+            history.finish(archive_id, "interrupted" if not isinstance(exc, Exception) else "failed", type(exc).__name__)
+            raise
+        else:
+            history.finish(archive_id, "completed_with_errors" if any(r.get("error") for r in result) else "completed")
+            return result
+        finally:
+            history.active_run.reset(archive_token)
+            history.capture_requests(archive_id, state)
+
+    state = _run.get()
+    if state is not None or provider == BASELINE:
+        return execute(state)
+    # Do not recurse: disabled recording deliberately returns no state.
+    with run_scope("evaluation", **metadata) as state:
+        return execute(state)
+
+
+def _run_evaluation(tickets, provider=BASELINE, *, batch=False, progress=None, environment=None,
+                    archive_id=None, cancel_requested=None, fail_fast=False,
+                    request_outcome=None):
     """Misst alle Tickets mit dem gewaehlten Verfahren.
 
     Ground Truth ist das Label des Datensatzes, die Antwort des
     Klassifikators wird dafuer in ein Label uebersetzt.
     """
-    env = load_env() if provider != BASELINE else {}
+    env = {} if provider == BASELINE else dict(environment if environment is not None else load_env())
+    if PROVIDERS[provider].get("model"):
+        engine_name = PROVIDERS[provider]["provider"]
+        env["LOCAL_LLM_MODEL" if engine_name == LOCAL else engine_name.upper() + "_MODEL"] = PROVIDERS[provider]["model"]
     prompt_version = PROVIDERS[provider].get("prompt_version", "")
     mapping = category_to_label()
-    interval = float(env.get("EVALUATION_REQUEST_INTERVAL_SECONDS", REQUEST_INTERVAL_SECONDS)) if provider != BASELINE else 0
+    interval = 0 if provider == BASELINE else float(env.get("EVALUATION_REQUEST_INTERVAL_SECONDS", REQUEST_INTERVAL_SECONDS))
     if not math.isfinite(interval) or not 0 <= interval <= 600:
         raise ValueError("Evaluation request interval must be between 0 and 600 seconds")
+    def checkpoint():
+        if cancel_requested is not None and cancel_requested():
+            raise EvaluationCancelled("Evaluation cancelled")
+
+    def cancellable_pause(seconds):
+        # Normal CLI runs retain their exact historical sleep behavior.
+        if cancel_requested is None:
+            sleep(seconds)
+            return
+        deadline = monotonic() + seconds
+        while True:
+            checkpoint()
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                return
+            sleep(min(0.2, remaining))
+
+    checkpoint()
     batched = None
     if batch and provider != BASELINE:
-        from backend.evaluation.batching import run
-        batched = iter(run(tickets, PROVIDERS[provider], env, sleep, progress=progress))
+        if PROVIDERS[provider].get("provider") == LOCAL:
+            from backend.evaluation.local_batch import run
+        else:
+            from backend.evaluation.batching import run
+        arguments = {"progress": progress}
+        if fail_fast:
+            arguments["stop_on_error"] = True
+        if request_outcome is not None:
+            arguments["request_outcome"] = request_outcome
+        batched = iter(run(tickets, PROVIDERS[provider], env, cancellable_pause, **arguments))
     results = []
     for ticket in tickets:
+        checkpoint()
         if batched is None and results and interval:
-            sleep(interval)
+            cancellable_pause(interval)
+        checkpoint()
         category, confidence, model_version, error = (next(batched) if batched is not None else classify_ticket(
             ticket["text"], provider=provider, env=env,
         ))
@@ -337,6 +502,24 @@ def run_evaluation(tickets, provider=BASELINE, *, batch=False, progress=None):
             "correct": predicted == ticket["expected"],
             "error": error,
         })
+        if archive_id is not None:
+            from backend.evaluation.history import append
+            append(archive_id, len(results) - 1, results[-1])
+        if progress is not None and batched is None:
+            progress({"completed": len(results), "total": len(tickets),
+                      "batches": len(tickets), "requests": len(results),
+                      "retries": 0, "errors": sum(bool(row["error"]) for row in results),
+                      "metadata_requests": 0, "limits_source": "single-ticket requests"})
+        if request_outcome is not None and batched is None:
+            request_outcome({"number": len(results),
+                             "status": "failed" if error else "success",
+                             "tickets": 1, "attempts": None,
+                             **({"error": str(error)[:200]} if error else {})})
+        if fail_fast and error:
+            raise EvaluationFailed(
+                "Test stopped after a failed request: " + str(error)[:200]
+            )
+    checkpoint()
     return results
 
 
@@ -488,7 +671,7 @@ def parse_args(argv=None):
     parser.add_argument(
         "--provider",
         choices=sorted(PROVIDERS),
-        default=BASELINE,
+        default="local",
         help="Regeln, Standard-Gemini oder ein versionierter Gemini-/OpenAI-Prompt",
     )
     parser.add_argument(
@@ -501,6 +684,8 @@ def parse_args(argv=None):
             "final = alle Tickets aus test.csv"
         ),
     )
+    parser.add_argument("--single", action="store_true",
+                        help="Send one ticket per request instead of grouped batches")
     return parser.parse_args(argv)
 
 
@@ -539,7 +724,10 @@ def main(argv=None):
     tickets, info = load_mode_tickets(mode)
     print_sample_info(info)
 
-    results = run_evaluation(tickets=tickets, provider=provider, batch=True)
+    run_environment = load_env()
+    if PROVIDERS[provider].get("model"):
+        run_environment["LOCAL_LLM_MODEL"] = PROVIDERS[provider]["model"]
+    results = run_evaluation(tickets=tickets, provider=provider, batch=not args.single, environment=run_environment, mode=mode)
 
     # Einzelne Tickets nur bei kleinen Laeufen ausgeben, sonst
     # verschwinden die Kennzahlen in hunderten Zeilen.
@@ -558,7 +746,7 @@ def main(argv=None):
 
     print_metrics(results)
 
-    path = save_results(results, results_path(provider, mode, batch=True))
+    path = save_results(results, results_path(provider, mode, batch=not args.single, model=run_environment.get("LOCAL_LLM_MODEL")))
     print()
     print(f"Gespeichert: {path.relative_to(PROJECT_ROOT)}")
 

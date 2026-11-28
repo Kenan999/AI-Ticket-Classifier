@@ -6,7 +6,8 @@ Preview fictional tickets without making API calls:
 Run nine real OpenAI requests with credentials supplied by the process environment:
     python -m backend.scripts.check_openai_categories --live
 
-No environment files are read. Cases use temporary storage deleted after the run.
+The --live command reads backend/.env. Cases use temporary
+storage deleted after the run. Explicit process environment takes precedence.
 The Flask test client exercises the backend route, not browser/network deployment.
 """
 import argparse
@@ -16,7 +17,7 @@ import os
 from pathlib import Path
 import tempfile
 
-from backend.llms.config import openai_api_key
+from backend.llms.openai.config import openai_api_key
 from backend.llms.gemini import configured_categories
 from backend.llms.openai import DEFAULT_OPENAI_MODEL
 
@@ -84,7 +85,7 @@ def check_case(client, expected, text, model):
 def run_checks():
     """Call the actual classification route nine times with isolated storage."""
     if not openai_api_key():
-        raise ValueError("Supply OPENAI_API_KEY through the process environment; no key file is read.")
+        raise ValueError("Supply OPENAI_API_KEY through backend/.env or process environment.")
     expected_categories = {label for label, _ in EXAMPLES}
     if set(configured_categories()) != expected_categories:
         raise ValueError("Configured categories must match the nine examples before this check can run.")
@@ -116,6 +117,8 @@ def main(argv=None):
             print(f"{category}: {text}")
         print("\nUse --live with deployment-supplied environment settings to run the check.")
         return 0
+    from backend.environment_config import apply_project_env
+    apply_project_env()
     try:
         results = run_checks()
     except ValueError:

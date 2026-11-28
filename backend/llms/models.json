@@ -4,13 +4,33 @@
       "id": "gemini",
       "provider": "Google",
       "default_model": "gemini-3.5-flash-lite",
-      "model_environment_variable": "GEMINI_MODEL"
+      "model_environment_variable": "GEMINI_MODEL",
+      "model_configs": [
+        "gemini/gemini-3.5-flash-lite/config.json",
+        "gemini/gemini-3.1-flash-lite/config.json"
+      ]
     },
     {
       "id": "openai",
       "provider": "OpenAI",
       "default_model": "gpt-4.1-mini",
-      "model_environment_variable": "OPENAI_MODEL"
+      "model_environment_variable": "OPENAI_MODEL",
+      "model_configs": [
+        "openai/gpt-4.1-mini/config.json",
+        "openai/gpt-4.1/config.json"
+      ]
+    },
+    {
+      "id": "local",
+      "provider": "Local",
+      "default_model": "mlx-community/Qwen3-4B-Instruct-2507-4bit",
+      "model_environment_variable": "LOCAL_LLM_MODEL",
+      "model_configs": [
+        "local/qwen3/config.json",
+        "local/gemma3/config.json",
+        "local/phi4mini/config.json",
+        "local/llama32/config.json"
+      ]
     }
   ]
 }
