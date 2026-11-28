@@ -1,4 +1,5 @@
 """Offline tests of connected individual-model priority and fallback behaviour."""
+import json
 import os
 import tempfile
 import unittest
@@ -11,6 +12,7 @@ from backend.app import create_app
 from backend.llms.classification_priority import default_order, get_order, validate_order
 from backend.llms.retry import LLMError
 from backend.core.categories import PredictionResult
+from backend.llms.local_catalog import selection_options
 
 
 class ConnectedModelPriorityTests(unittest.TestCase):
@@ -18,6 +20,12 @@ class ConnectedModelPriorityTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
+        # Retain archived multi-model fallback coverage with an explicit isolated
+        # registry override, not the Qwen3-only operational defaults.
+        (root / "classification_selection.json").write_text(
+            json.dumps({"model_ids": [item["id"] for item in selection_options()]}),
+            encoding="utf-8",
+        )
         self.saved = root / 'priority.json'
         self.app = create_app(review_path=root/'reviews.csv', priority_path=self.saved)
         self.app.config['TESTING']=True

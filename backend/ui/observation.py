@@ -712,14 +712,15 @@ def render():
         white-space: nowrap;
     }
     .st-key-observation-toolbar h3 {
-        margin: 0; padding: 0; line-height: 40px;
+        margin: 0; padding: 0;
+        font-size: 44px; font-weight: 700; line-height: 52.8px;
     }
     .st-key-observation-toolbar [data-testid="stHorizontalBlock"] {
         align-items: center;
     }
     </style>""")
     with st.container(key="observation-toolbar"):
-        title_column, source_group, provider_group, refresh_column, test_column, view_column = st.columns([1.8, 1.8, 3.1, 1.3, 0.8, 3.5], vertical_alignment="center", gap="small")
+        title_column, source_group, provider_group, refresh_column, test_column, view_column = st.columns([2.5, 1.8, 3.1, 1.3, 0.8, 3.5], vertical_alignment="center", gap="small")
     source_column = source_group
     provider_column = provider_group
     title_column.markdown("### Observation")

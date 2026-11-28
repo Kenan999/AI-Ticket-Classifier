@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from backend.evaluation import dashboard, evaluate, local_batch
 from backend.llms.local_catalog import CATALOG
+from backend.tests.fixtures import temporary_active_selection
 from backend.observation.tracing import _run
 from backend.core.categories import PredictionResult
 
@@ -20,6 +21,9 @@ TICKETS = [
 
 
 class EvaluationModelParityTests(unittest.TestCase):
+    def setUp(self):
+        temporary_active_selection(self)
+
     def test_all_models_and_prompt_versions_have_explicit_methods(self):
         with patch("backend.llms.local_catalog.installed", return_value=True):
             models = dashboard.evaluation_models({})
@@ -313,6 +317,9 @@ class EvaluationCLIObservationTests(unittest.TestCase):
 
 
 class EvaluationDashboardUIParityTests(unittest.TestCase):
+    def setUp(self):
+        temporary_active_selection(self)
+
     def test_every_model_prompt_mode_and_batch_selection_renders(self):
         from streamlit.testing.v1 import AppTest
         with tempfile.TemporaryDirectory() as root, \
@@ -340,24 +347,23 @@ class EvaluationDashboardUIParityTests(unittest.TestCase):
                                 self.assertFalse(next(button for button in app.button if button.label == "Evaluation neu ausführen").disabled)
             runner.assert_not_called()
 
-    def test_configuration_page_lists_three_models_without_changing_selection(self):
+    def test_configuration_page_does_not_change_active_model(self):
         from streamlit.testing.v1 import AppTest
         payload = {"selected": "qwen3", "models": [{**item, "installed": True} for item in CATALOG]}
         with patch("backend.llms.local_catalog.listing", return_value=payload), \
              patch("backend.llms.local_catalog.select") as select, \
              patch.object(evaluate, "load_env", return_value={}):
-            app = AppTest.from_file(str(evaluate.PROJECT_ROOT / "backend" / "dashboards" / "settings.py"), default_timeout=20).run()
+            app = AppTest.from_file(str(evaluate.PROJECT_ROOT / "backend" / "dashboards" / "settings.py"), default_timeout=30).run()
             self.assertFalse(app.exception)
-            self.assertEqual(len(app.sidebar.selectbox[0].options), 3)
-            self.assertEqual(len(app.get("form")), 1)
-            app.sidebar.selectbox[0].select("local:gemma3").run()
-            self.assertFalse(app.exception)
+            self.assertEqual(len(app.get("iframe")), 1)
+            self.assertIn("PCA-Einbettung", app.get("iframe")[0].proto.srcdoc)
+            # Native preview sliders cannot select a provider or change model configuration.
             select.assert_not_called()
 
     def test_selecting_local_model_runs_and_displays_matching_results(self):
         from streamlit.testing.v1 import AppTest
-        method = "local-gemma3-v2"
-        model = next(item["model"] for item in CATALOG if item["id"] == "gemma3")
+        method = "local-qwen3-v2"
+        model = next(item["model"] for item in CATALOG if item["id"] == "qwen3")
         with tempfile.TemporaryDirectory() as root, \
              patch.object(evaluate, "RESULTS_DIR", Path(root)), \
              patch("backend.llms.local_catalog.installed", return_value=True), \
@@ -375,7 +381,7 @@ class EvaluationDashboardUIParityTests(unittest.TestCase):
             self.assertFalse(app.exception)
             models = next(box for box in app.selectbox if box.label == "3. Modell / Verfahren")
             self.assertEqual(len(models.options), 3)
-            models.select("local-gemma3")
+            models.select("local-qwen3")
             next(box for box in app.selectbox if box.label == "2. Prompt-Version").select("V2")
             app.checkbox(key="batch_evaluation").uncheck().run()
             self.assertFalse(app.exception)

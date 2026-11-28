@@ -118,6 +118,90 @@ def configured_versions():
     return versions
 
 
+
+def comparison_versions():
+    """All registered LLMs for the existing V1/V2/V3 tables only.
+
+    Active-model selection in the sidebar deliberately remains unchanged.
+    """
+    from backend.llm_usage_comparison.simulator import available_models
+    from backend.evaluation.evaluate import cloud_method_id
+    from backend.llms.registry import default_model
+
+    versions = []
+    active = {item["key"]: item for item in configured_versions()}
+    for item in available_models(include_archived=True):
+        engine, model = item["provider"], item["model"]
+        if engine == "local":
+            alias = "local-" + item["key"]
+        else:
+            alias = (engine if model == default_model(engine)
+                     else cloud_method_id(engine, model))
+        for prompt in ("V1", "V2", "V3"):
+            key = f"{alias}-{prompt.lower()}"
+            details = PROVIDERS.get(key, {})
+            if (details.get("provider") != engine
+                    or details.get("model") != model
+                    or details.get("prompt_version") != prompt):
+                continue
+            versions.append(active.get(key) or {
+                "key": key,
+                "provider": key,
+                "model": model,
+                "short": model + " · " + prompt,
+                "tint": "#fdf0ea" if engine == GEMINI else "#f0eefc",
+                "ink": "#a8451c" if engine == GEMINI else "#5541a6",
+                "approach": "Versionierter System-Prompt",
+                "prompt": "",
+            })
+    return versions
+
+
+def archived_comparison_metrics(mode, versions):
+    """Read validated archive CSVs for original comparison tables; never write.
+
+    Only exact registered (provider, model, prompt, dataset) matches qualify.
+    Incomplete and unverified CSVs never appear as measured results.
+    """
+    from backend.llm_usage_comparison.historical_evaluations import (
+        ROOT as ARCHIVE_ROOT, TESTS, load_runs,
+    )
+    from backend.llm_usage_comparison.simulator import available_models
+
+    if mode not in TESTS:
+        return {}
+    runs, _issues = load_runs(models=available_models(include_archived=True))
+    keys = {}
+    for version in versions:
+        method = PROVIDERS.get(version["key"], {})
+        keys[(method.get("provider"), version["model"],
+              method.get("prompt_version"))] = version["key"]
+    measured = {}
+    for record in runs:
+        if record["mode"] != mode:
+            continue
+        key = keys.get((record["provider"], record["model"], record["prompt"]))
+        if not key:
+            continue
+        path = ARCHIVE_ROOT / mode / record["source"]
+        results = load_results(path)
+        if (len(results) != TESTS[mode]
+                or not compatible_results(key, results)
+                or any(row.get("error") for row in results)):
+            continue
+        share, macro = accuracy(results), macro_f1(results)
+        if (abs(share - record["accuracy"]) > 1e-8
+                or abs(macro - record["macro_f1"]) > 1e-8):
+            continue
+        measured[key] = {
+            "results": results,
+            "scores": per_category_scores(results),
+            "accuracy": share,
+            "macro_f1": macro,
+        }
+    return measured
+
+
 def compatible_results(provider, rows):
     """Never display another prompt or local model under the selected method."""
     method = PROVIDERS[provider]
@@ -1100,17 +1184,25 @@ def render_version_comparison(mode=None, selected_provider=None, sources=None):
     """Vergleichstabelle und Entwicklungsdiagramm der Versionen."""
     from backend.ui.evaluation_table_sources import source_index
     sources = source_index() if sources is None else sources
-    measured = {}
-    for version in VERSIONS:
-        data = version_metrics(version, mode, sources)
-        if data is not None:
-            measured[version["key"]] = data
+    # Historical results belong inside the ORIGINAL V1/V2/V3 tables.
+    # No separate chart/table is added and live model selection stays at three.
+    versions = comparison_versions()
+    archived = archived_comparison_metrics(mode, versions)
+    measured = dict(archived)
+    for version in versions:
+        if version["key"] not in measured:
+            data = version_metrics(version, mode, sources)
+            if data is not None:
+                measured[version["key"]] = data
 
-    missing = [comparison_label(v, measured) for v in VERSIONS if v["key"] not in measured]
+    missing = [comparison_label(v, measured) for v in versions if v["key"] not in measured]
 
     st.subheader("Ergebnisse pro Kategorie und Version")
     from backend.evaluation.rollback_reference import has_mode as has_reference_mode
-    if has_reference_mode(mode):
+    if archived:
+        st.caption("Archivierte Original-Messungen aus validierten CSV-Dateien; "
+                   "keine neuen Tests und keine Änderung der aktiven Modellauswahl.")
+    elif has_reference_mode(mode):
         st.caption("Archivierte GPT-4.1-Referenz vom 24.11.2026 · je eine "
                    "Messung für V1, V2 und V3 · nur aggregierte Kennzahlen "
                    "(keine neuen Tests der Rollback-Branches).")
@@ -1119,7 +1211,7 @@ def render_version_comparison(mode=None, selected_provider=None, sources=None):
         "Bestwert 1.00."
     )
     for prompt in ("V1", "V2", "V3"):
-        group = [v for v in configured_versions() if PROVIDERS.get(v["provider"], {}).get("prompt_version") == prompt]
+        group = [v for v in versions if PROVIDERS.get(v["provider"], {}).get("prompt_version") == prompt]
         st.markdown(f"### {prompt}")
         st.html(version_table_html(
             measured, group,

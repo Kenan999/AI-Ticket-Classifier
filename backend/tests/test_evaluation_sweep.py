@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from backend.evaluation import sweep
+from backend.tests.fixtures import active_selection
 from backend.evaluation.cancel import EvaluationCancelled
 
 
@@ -28,6 +29,7 @@ def fake_result(method):
 class SweepTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        active_selection(self, self.tmp.name)
         self.config = patch.dict(os.environ, {
             "EVALUATION_SWEEP_DB_PATH": str(Path(self.tmp.name) / "sweep.sqlite"),
             "EVALUATION_SWEEP_RESULTS_DIR": str(Path(self.tmp.name) / "csv"),

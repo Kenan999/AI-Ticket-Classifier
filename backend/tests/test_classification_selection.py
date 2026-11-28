@@ -8,12 +8,13 @@ from unittest.mock import patch
 
 from backend.app import create_app
 from backend.llms.classification_selection import selected_options
+from backend.tests.fixtures import ACTIVE_MODEL_IDS, active_selection
 from backend.llms.local_catalog import selection_options
 from backend.core.categories import PredictionResult
 from backend.llms.retry import LLMError
 
 
-CHOICES = ('gemini', 'openai:gpt-4.1', 'local:gemma3')
+CHOICES = ACTIVE_MODEL_IDS
 
 
 class ClassificationSelectionTests(unittest.TestCase):
@@ -21,8 +22,7 @@ class ClassificationSelectionTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.file = self.root / 'classification_selection.json'
-        self.file.write_text(json.dumps({'model_ids': list(CHOICES)}))
+        self.file = active_selection(self, self.root)
         self.app = create_app(review_path=self.root/'reviews.csv',
                               priority_path=self.root/'classification_priority.json')
         self.app.config['TESTING'] = True
@@ -30,13 +30,19 @@ class ClassificationSelectionTests(unittest.TestCase):
         self.selected = selected_options(self.file)
         self.assertEqual([x['id'] for x in self.selected],list(CHOICES))
 
+    def test_fresh_checkout_uses_qwen3_without_ignored_runtime_configuration(self):
+        missing = self.root / "not-configured.json"
+        with patch("backend.llms.classification_selection.DEFAULT_PATH", missing):
+            self.assertEqual([x["id"] for x in selected_options()], list(CHOICES))
+        self.assertIn("local:qwen3", CHOICES)
+
     def test_curated_runtime_catalog_keeps_full_historical_registry(self):
         models = self.client.get('/providers').json['models']
         self.assertEqual([x['id'] for x in models],list(CHOICES))
         self.assertEqual(len(selection_options()),8)
         self.assertEqual(models[0]['model'],'gemini-3.5-flash-lite')
         self.assertEqual(models[1]['model'],'gpt-4.1')
-        self.assertEqual(models[2]['model'],'mlx-community/gemma-3-text-4b-it-4bit')
+        self.assertEqual(models[2]['model'],'mlx-community/Qwen3-4B-Instruct-2507-4bit')
 
     def test_connection_status_checks_only_selected_models(self):
         def fake_status(models=None):
@@ -88,7 +94,7 @@ class ClassificationSelectionTests(unittest.TestCase):
         self.assertEqual([model['model'] for model in available_models()], expected)
         self.assertEqual([model['model'] for group in active_model_configuration()['llms']
                           for model in group['models']], expected)
-        self.assertEqual([m['id'] for m in listing(active_only=True)['models']], ['gemma3'])
+        self.assertEqual([m['id'] for m in listing(active_only=True)['models']], ['qwen3'])
         self.assertIn('openai-v1', evaluate.PROVIDERS)  # Archived V1 still readable
         self.assertIn('local-qwen3-v3', evaluate.PROVIDERS)
         self.assertEqual(len(selection_options()), 8)
@@ -97,7 +103,7 @@ class ClassificationSelectionTests(unittest.TestCase):
         blocked = (
             {'provider':'openai','cloud_model':'gpt-4.1-mini'},
             {'provider':'gemini','cloud_model':'gemini-3.1-flash-lite'},
-            {'provider':'local','local_model':'qwen3'},
+            {'provider':'local','local_model':'gemma3'},
         )
         with patch('backend.app.classify_with_openai') as openai, \
              patch('backend.app.classify_with_gemini') as gemini, \
@@ -110,8 +116,8 @@ class ClassificationSelectionTests(unittest.TestCase):
             for adapter in (openai,gemini,local):
                 adapter.assert_not_called()
         local_models = self.client.get('/local-models').json
-        self.assertEqual([m['id'] for m in local_models['models']], ['gemma3'])
-        rejected = self.client.post('/local-models', json={'id':'qwen3'})
+        self.assertEqual([m['id'] for m in local_models['models']], ['qwen3'])
+        rejected = self.client.post('/local-models', json={'id':'gemma3'})
         self.assertEqual(rejected.status_code,400)
         self.assertEqual(rejected.json['error']['code'],'invalid_model')
 

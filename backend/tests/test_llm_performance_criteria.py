@@ -57,75 +57,66 @@ class PerformanceCriteriaTests(unittest.TestCase):
 
 
 class PerformanceControlsUITests(unittest.TestCase):
-    def test_one_chart_criteria_sliders_cloud_and_local_controls(self):
-        import backend.ui.comparison_details as details
+    def test_phase_load_preview_is_offline_and_does_not_edit_live_settings(self):
+        import json
+        import re
+        from backend.ui.phase_load_dashboard import component_html
         from backend.llms.inference import definition
         from backend.llm_usage_comparison.simulator import available_models
+        from backend.ui import comparison_details as details
 
         models = available_models(include_archived=True)
-        local = next(m for m in models if m["provider"] == "local"
-                     and m["key"] == "qwen3")
-        sample = [{
-            "model": local["model"], "label": local["label"],
-            "provider": "local", "mode": "final", "prompt": "V3",
-            "tickets": 1800, "correct": 1700, "errors": 0,
-            "accuracy_pct": 1700 / 1800 * 100,
-            "macro_f1": .92, "source": "synthetic-test-only.csv",
-        }]
-        config_path, _ = definition("local", local["model"])
-        before = hashlib.sha256(config_path.read_bytes()).hexdigest()
-        page = str((Path(__file__).resolve().parents[1] /
-                    "ui/llm_usage_comparison.py"))
-        with patch.object(details, "load_runs", return_value=(sample, [])),              patch.object(details, "save") as save:
-            app = AppTest.from_file(page, default_timeout=25).run()
+        local = next(m for m in models if m["provider"] == "local" and m["key"] == "qwen3")
+        path, _ = definition("local", local["model"])
+        before = hashlib.sha256(path.read_bytes()).hexdigest()
+        html = component_html()
+        self.assertNotIn("/*__PLOTLY_JS__*/", html)
+        self.assertNotIn("/*__DATA__*/", html)
+        self.assertIn("Plotly.react", html)
+        self.assertIn("PCA-Einbettung", html)
+        self.assertIn("Parallelkoordinaten", html)
+        self.assertNotIn('<aside class="ctrl"', html)
+        self.assertIn('"controls"', html)
+        data = json.loads(re.search(r'<script id="dash-data" type="application/json">(.*?)</script>', html, re.S).group(1))
+        self.assertEqual(len(data["models"]), 8)
+        self.assertEqual(set(data["defaults"]), {"phase1", "phase2", "phase3"})
+        self.assertEqual(data["weights"]["accuracy"], .7)
+        with patch.object(details, "save") as save:
+            app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "ui/settings.py"), default_timeout=30).run()
             self.assertFalse(app.exception)
-            self.assertEqual(len(app.get("vega_lite_chart")), 1)
-            self.assertTrue(any(m.label == "At or above accuracy target"
-                                for m in app.metric))
-            self.assertEqual(len(app.selectbox[-1].options), 8)
-            self.assertTrue(any(s.label == "Minimum accuracy (%)"
-                                for s in app.slider))
-            self.assertTrue(any(s.label == "Max recorded suite time (s)"
-                                for s in app.slider))
-            self.assertFalse(any("All recorded evaluation results" in e.label
-                                 for e in app.expander))
-
-            # Moving a slider does not save a configuration or change evidence.
-            next(s for s in app.slider
-                 if s.label == "Minimum accuracy (%)").set_value(96).run()
+            self.assertEqual(len(app.get("iframe")), 1)
+            temperature = next(x for x in app.slider if x.label == "Temperatur")
+            temperature.set_value(0.4).run()
             self.assertFalse(app.exception)
+            updated = json.loads(re.search(r'<script id="dash-data" type="application/json">(.*?)</script>',
+                                           app.get("iframe")[0].proto.srcdoc, re.S).group(1))
+            self.assertEqual(updated["controls"]["phase3"]["temperature"], 0.4)
+            self.assertEqual(updated["defaults"]["phase1"]["temperature"], 1.0)
+            self.assertEqual(updated["defaults"]["phase2"]["temperature"], 0.7)
+            next(b for b in app.button if b.label == "Zurücksetzen").click().run()
+            self.assertFalse(app.exception)
+            reset = json.loads(re.search(r'<script id="dash-data" type="application/json">(.*?)</script>',
+                                         app.get("iframe")[0].proto.srcdoc, re.S).group(1))
+            self.assertEqual(reset["controls"]["phase3"]["temperature"], 0.0)
             save.assert_not_called()
+        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), before)
 
-            # Draft one supported local setting, commit only on explicit Save.
-            next(x for x in app.checkbox
-                 if x.label == "Override temperature").check()
-            next(x for x in app.slider
-                 if x.label == "temperature").set_value(.4)
-            next(x for x in app.button
-                 if x.label == "Save selected model overrides").click().run()
-            self.assertFalse(app.exception)
-            save.assert_called_once_with("local", local["model"],
-                                         {"temperature": .4})
-
-            # The cloud model exposes provider-specific controls, not local
-            # sampling controls such as top-k or min-p.
-            model_selector = next(x for x in app.selectbox
-                                  if x.label == "LLM to configure")
-            cloud_idx = next(i for i, m in enumerate(models)
-                             if m["model"] == "gpt-4.1")
-            model_selector.select(cloud_idx).run()
-            self.assertFalse(app.exception)
-            controls = {x.label for x in app.slider} - {
-                "Minimum accuracy (%)", "Max recorded suite time (s)",
-            }
-            self.assertEqual(controls, {
-                "temperature", "max_output_tokens", "top_p",
-                "presence_penalty", "frequency_penalty",
-            })
-        self.assertEqual(
-            hashlib.sha256(config_path.read_bytes()).hexdigest(), before,
-            "Rendering and previews must not edit real model configuration",
+    def test_parameter_range_chart_uses_log_view_only_for_wide_controls(self):
+        from backend.llm_usage_comparison.parameter_view import (
+            normalized, parameter_rows,
         )
+        config = {"inference": {}, "runtime": {
+            "default_temperature": 0, "default_max_tokens": 512,
+            "max_output_tokens": 4096,
+        }}
+        rows = parameter_rows("local", "mlx-community/Qwen3-4B-Instruct-2507-4bit",
+                              config, {"temperature": .6, "top_k": 40})
+        temperature = next(row for row in rows if row["parameter"] == "temperature")
+        topk = next(row for row in rows if row["parameter"] == "top_k")
+        self.assertAlmostEqual(temperature["preview_pct"], 30.)
+        self.assertGreater(topk["preview_pct"], 40.)
+        self.assertNotEqual(topk["preview_pct"], 4.0)
+        self.assertTrue(topk["changed"])
 
 
 if __name__ == "__main__":

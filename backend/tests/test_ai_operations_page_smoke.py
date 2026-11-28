@@ -11,9 +11,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
+from backend.tests.fixtures import active_selection, functional_evidence
 
 PROJECT = Path(__file__).resolve().parents[2]
-PAGES = ("evaluation", "observation", "llm_usage_comparison", "settings")
+PAGES = ("evaluation", "observation", "settings")
 
 
 class AIOperationsPageSmokeTests(unittest.TestCase):
@@ -21,6 +22,8 @@ class AIOperationsPageSmokeTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         folder = Path(temporary.name)
+        active_selection(self, folder)
+        functional_evidence(self, folder)
         env = patch.dict(os.environ, {
             "OBSERVATION_DB_PATH": str(folder / "observations.sqlite3"),
             "EVALUATION_DB_PATH": str(folder / "evaluation.sqlite3"),
@@ -39,31 +42,73 @@ class AIOperationsPageSmokeTests(unittest.TestCase):
                 ).run()
                 self.assertFalse(app.exception, f"{page} failed: {app.exception}")
 
-    def test_comparison_results_shows_only_three_selected_models(self):
-        from backend.llm_usage_comparison.evidence import (
-            PHASES, SCENARIOS, display_cells, load_evidence, summarize, winners,
-        )
+    def test_llm_configuration_has_native_sidebar_and_eight_model_charts(self):
+        import json
+        import re
         from backend.llm_usage_comparison.simulator import available_models
-        models = available_models()
-        self.assertEqual([model["model"] for model in models], [
-            "gemini-3.5-flash-lite", "gpt-4.1",
-            "mlx-community/gemma-3-text-4b-it-4bit",
-        ])
+
+        self.assertEqual(len(available_models()), 3)
+        self.assertEqual(len(available_models(include_archived=True)), 8)
         app = AppTest.from_file(
-            str(PROJECT / "backend" / "ui" / "llm_usage_comparison.py"),
+            str(PROJECT / "backend" / "ui" / "settings.py"), default_timeout=30,
+        ).run()
+        self.assertFalse(app.exception)
+        self.assertEqual(len(app.get("iframe")), 1)
+        self.assertTrue(any(title.value == "Steuerung" for title in app.sidebar.header))
+        self.assertEqual({widget.label for widget in app.slider},
+                         {"Temperatur", "Wiederholungen", "Angenommene Leistungsaufnahme (W)"})
+        self.assertFalse(any(x.label == "Anzahl Tickets" for x in app.number_input))
+        self.assertEqual(list(app.radio[0].options), ["1", "2", "3"])
+        self.assertEqual(app.get("select_slider")[0].label, "Maximale Token")
+        self.assertEqual(app.radio[0].label, "Gleichzeitige Anfragen")
+        self.assertEqual(app.checkbox[0].value, True)
+        self.assertEqual(len([b for b in app.button if b.label == "Zurücksetzen"]), 1)
+        src = app.get("iframe")[0].proto.srcdoc
+        self.assertIn("PCA-Einbettung", src)
+        self.assertIn("Parallelkoordinaten", src)
+        self.assertNotIn('<aside class="ctrl"', src)
+        self.assertNotIn('id="themeSeg"', src)
+        self.assertIn("hostTheme()", src)
+        self.assertNotIn("Prompt V3 bleibt unverändert", src)
+        match = re.search(r'<script id="dash-data" type="application/json">(.*?)</script>', src, re.S)
+        self.assertIsNotNone(match)
+        data = json.loads(match.group(1))
+        self.assertEqual(len(data["models"]), 8)
+        self.assertEqual(len({m["id"] for m in data["models"]}), 8)
+        self.assertEqual(data["controls"]["phase3"],
+                         {"temperature": 0.0, "max_tokens": 256, "retries": 2})
+        self.assertEqual(data["controls"]["concurrency"], 1)
+
+    def test_observation_filter_exposes_qwen3_before_any_traces_exist(self):
+        """The active model selector must not depend on saved/archived requests."""
+        from backend.llms.local_catalog import CATALOG
+        app = AppTest.from_file(
+            str(PROJECT / "backend" / "ui" / "observation.py"),
             default_timeout=20,
         ).run()
         self.assertFalse(app.exception)
-        self.assertTrue(any("3 active LLMs" in item.value for item in app.caption))
-        self.assertEqual(len(app.get("vega_lite_chart")), 1)
-        for scenario in SCENARIOS:
-            with self.subTest(scenario=scenario):
-                rows = summarize(models, load_evidence(), scenario)
-                self.assertEqual(len(rows), 3)
-                cells = display_cells(rows, PHASES, picked_winners=winners(rows))
-                self.assertEqual(len(cells), 9)
-                self.assertEqual({row["Model"] for row in cells},
-                                 {model["label"] for model in models})
+        options = {button.key: button.label for button in app.button
+                   if button.key and button.key.startswith("obs-model-option-")}
+        self.assertEqual(len(options), 3)
+        local = [label for label in options.values() if label.startswith("Local · ")]
+        self.assertEqual(len(local), 1)
+        self.assertIn("Qwen3", local[0])
+        self.assertNotIn(CATALOG[1]["label"], local[0])
+
+        # A saved browser session may refer to a previously enabled model.
+        app.session_state["obs_model_filter"] = ("local", CATALOG[1]["model"])
+        app.run()
+        self.assertFalse(app.exception)
+        self.assertIsNone(app.session_state["obs_model_filter"])
+        options_again = {button.key: button.label for button in app.button
+                         if button.key and button.key.startswith("obs-model-option-")}
+        self.assertEqual(options_again, options)
+
+        next(button for button in app.button if button.label == "Test").click().run()
+        self.assertFalse(app.exception)
+        model_dropdown = next(dropdown for dropdown in app.selectbox
+                              if dropdown.label == "LLM")
+        self.assertEqual(len(model_dropdown.options), 3)
 
     def test_observation_models_and_limits_view_renders(self):
         app = AppTest.from_file(

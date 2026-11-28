@@ -7,7 +7,6 @@ from unittest.mock import patch
 
 from backend.llm_usage_comparison.historical_evaluations import TESTS, load_runs
 from backend.llm_usage_comparison.simulator import available_models
-from backend.ui.comparison_details import _history_scatter
 
 
 class HistoricalLLMResultsTests(unittest.TestCase):
@@ -80,14 +79,33 @@ class HistoricalLLMResultsTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(issues, [])
 
-    def test_history_chart_is_true_scatter_with_original_sources(self):
-        self._write_run()
-        records, issues = load_runs(self.root, models=self.models)
-        self.assertFalse(issues)
-        spec = _history_scatter(records, self.models).to_dict()
-        self.assertIn("facet", spec)
-        self.assertEqual(spec["spec"]["mark"]["type"], "circle")
-        self.assertEqual(spec["spec"]["encoding"]["x"]["field"], "accuracy_pct")
+    def test_phase_diagram_marks_missing_measurements_without_percentages(self):
+        from backend.ui.comparison_details import _phase_diagram
+        import math
+        phases = ["Phase 1", "Phase 2", "Phase 3"]
+        entries = []
+        for model in self.models:
+            for phase in phases:
+                measured = phase == "Phase 1"
+                entries.append({
+                    "Model": model["label"], "Phase": phase,
+                    "Pass rate": .75 if measured else None,
+                    "Detail": "Recorded functional checks" if measured else "No data",
+                    "Result": "6/8" if measured else "—",
+                })
+        spec = _phase_diagram(entries, self.models, phases).to_dict()
+        self.assertIn("layer", spec)
+        self.assertNotIn("hconcat", spec)
+        self.assertNotIn("facet", spec)
+        self.assertIn("Percent", str(spec))
+        self.assertNotIn("wall_s", str(spec))
+        self.assertNotIn("accuracy_pct", str(spec))
+        datasets = [row for rows in spec["datasets"].values() for row in rows]
+        self.assertEqual(len(datasets), 24)
+        self.assertEqual(sum(item["Visible"] == "75%" for item in datasets), 8)
+        self.assertEqual(sum(item["Visible"] == "—" for item in datasets), 16)
+        self.assertTrue(all(item["Percent"] is None
+                            for item in datasets if item["Phase"] != "Phase 1"))
 
 
 if __name__ == "__main__":

@@ -38,7 +38,6 @@ page = st.navigation(
     [
         st.Page(str(Path(__file__).resolve().with_name("evaluation.py")), title="Evaluation", default=True),
         st.Page(str(Path(__file__).resolve().with_name("observation.py")), title="Observation", url_path="observation"),
-        st.Page(str(Path(__file__).resolve().with_name("llm_usage_comparison.py")), title="LLM Configuration Results", url_path="llm-configuration-results"),
         st.Page(str(Path(__file__).resolve().with_name("settings.py")), title="LLM Configuration", url_path="llm-configuration"),
     ],
     position="top",
