@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import json
 import re
+import os
+import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from backend.llm_usage_comparison.phase_projection import load_baselines, project_all
@@ -48,8 +51,33 @@ class PhaseEnergyProjectionTests(unittest.TestCase):
             self.assertIsNone(double_power[model]["energy_wh"])
         self.assertAlmostEqual(sum(WEIGHTS.values()), 1.0)  # Cost or energy, never both.
 
+    def test_parallel_coordinate_hover_dims_both_render_layers(self):
+        # The Plotly parcoords lines are WebGL, but Cloud energy gaps also
+        # have SVG bridges. Both must fade while the hovered row stays clear.
+        from backend.ui.phase_load_dashboard import component_html
+
+        html = component_html("light")
+        self.assertIn("const PC_OTHER_OPACITY=0.2;", html)
+        self.assertIn("function updatePCHoverFromPointer(gd,event)", html)
+        self.assertIn("function lineSegments(d)", html)
+        self.assertIn("canvas.gl-canvas-context, canvas.gl-canvas-focus", html)
+        self.assertIn("cloud.style.opacity=active?", html)
+        self.assertIn("path(focus,s.d,color,s.dashed,true,i)", html)
+        self.assertIn("gd.addEventListener('pointermove'", html)
+        self.assertIn("gd.addEventListener('pointerleave'", html)
+        self.assertIn("const ticks=gd.querySelector('.axis')", html)
+        self.assertIn("if(event.buttons) return", html)
+
     def test_no_ticket_count_control_and_concurrency_is_one_two_three(self):
         from streamlit.testing.v1 import AppTest
+
+        # Isolate the pre-existing reference-only reset from user test records.
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        isolated_db = str(Path(temporary.name) / "not-yet-created.sqlite3")
+        env = patch.dict(os.environ, {"LLM_CONCURRENCY_BENCHMARK_DB": isolated_db})
+        env.start()
+        self.addCleanup(env.stop)
 
         app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "ui" / "settings.py"),
                                 default_timeout=30).run()

@@ -62,7 +62,7 @@ button#reset{width:100%}
    <div class="pane" id="pane-pc">
     <div class="card">
      <h4>Parallelkoordinaten</h4>
-     <div class="sub">Eine Linie pro Modell und Phase. Zeit, API-Kosten und Energie werden pro Ticket angezeigt. Gestrichelte Verbindungen überspringen bei Cloud-Modellen die fehlende Energieangabe (kein erfundener Messwert).</div>
+     <div class="sub">Eine Linie pro Modell und Phase. Mit der Maus über eine Linie fahren: alle anderen werden um 80 % abgeschwächt. Die Modellnamen links heben alle drei Phasen des jeweiligen Modells hervor. Fehlende Energiewerte für Cloud-Modelle bleiben als Lücke sichtbar.</div>
      <div class="plot" id="pc"></div>
     </div>
    </div>
@@ -247,6 +247,73 @@ function dimFonts(){
   const t=theme();
   return {labelfont:{family:FONTFAM,size:12,color:t.axis}, tickfont:{family:FONTFAM,size:11,color:t.axis}, rangefont:{family:FONTFAM,size:10,color:t.muted}};
 }
+// Highlight an individual parallel-coordinate line while reducing all others
+// to 20% opacity. Plotly renders parcoords on WebGL canvases but cloud rows also
+// require a separate SVG bridge across unavailable energy. Both layers must fade
+// together; the selected row is redrawn as a full-opacity SVG path.
+const PC_OTHER_OPACITY=0.2;
+function setPCHover(gd, selected) {
+  const ids=selected==null?null:(Array.isArray(selected)?selected:[selected]);
+  const active=ids!==null && ids.length>0;
+  gd.__pcHoverIndices=active?ids:null;
+  gd.querySelectorAll('canvas.gl-canvas-context, canvas.gl-canvas-focus').forEach(canvas=>{
+    canvas.style.opacity=active?String(PC_OTHER_OPACITY):'1';
+  });
+  const cloud=gd.querySelector('svg.cloud-no-energy-overlay');
+  if(cloud) cloud.style.opacity=active?String(PC_OTHER_OPACITY):'1';
+  gd.querySelectorAll('path.pc-focus-path').forEach(path=>{
+    path.style.display=active && ids.includes(Number(path.dataset.row))?'':'none';
+  });
+  // Labels remain legible; only the label belonging to the chosen model is bold.
+  const ticks=gd.querySelector('.axis')?.querySelectorAll('.tick text')||[];
+  ticks.forEach((tick,i)=>{
+    const rows=gd.__cloudRows||[];
+    tick.style.fontWeight=active && ids.some(index=>rows[index]?.mi===i)?'700':'normal';
+  });
+}
+// Use geometry rather than the topmost SVG hit target: intersecting lines
+// are common in this chart, so the nearest visible line must win.
+const PC_HOVER_RADIUS=6;
+function lineSegments(d){
+  let previous=null;
+  const segments=[];
+  for(const command of (d.match(/[ML][^ML]+/g)||[])){
+    const [x,y]=command.slice(1).trim().split(/\s+/).map(Number);
+    const point=[x,y];
+    if(command[0]==='L' && previous) segments.push([previous,point]);
+    previous=point;
+  }
+  return segments;
+}
+function updatePCHoverFromPointer(gd,event){
+  if(event.buttons) return; // Never interfere with Plotly's axis brushing.
+  const x=event.clientX,y=event.clientY;
+  const ticks=gd.querySelector('.axis')?.querySelectorAll('.tick text')||[];
+  for(let model=0;model<ticks.length;model++){
+    const box=ticks[model].getBoundingClientRect();
+    if(x>=box.left-4 && x<=box.right+5 &&
+       y>=box.top-4 && y<=box.bottom+4){
+      const rows=gd.__cloudRows||[];
+      setPCHover(gd,rows.flatMap((row,i)=>row.mi===model?[i]:[]));
+      return;
+    }
+  }
+  const rect=gd.getBoundingClientRect();
+  const px=x-rect.left,py=y-rect.top;
+  let nearest=null, distanceSq=PC_HOVER_RADIUS*PC_HOVER_RADIUS;
+  (gd.__pcHoverSegments||[]).forEach(({index,segments})=>{
+    for(const [[ax,ay],[bx,by]] of segments){
+      const dx=bx-ax,dy=by-ay;
+      const t=Math.max(0,Math.min(1,
+        ((px-ax)*dx+(py-ay)*dy)/(dx*dx+dy*dy||1)));
+      const cx=ax+t*dx,cy=ay+t*dy;
+      const dist=(px-cx)**2+(py-cy)**2;
+      if(dist<distanceSq){nearest=index;distanceSq=dist;}
+    }
+  });
+  setPCHover(gd,nearest);
+}
+
 // Cloud has no measurable local energy. Keep the null values in Plotly's
 // numerical energy dimension and bridge the missing point visually, without
 // assigning an invented Wh figure. Only local models have an energy value.
@@ -292,35 +359,73 @@ function drawCloudPaths(rows){
       return ranges.some(r=>values[i]>=Math.min(...r) && values[i]<=Math.max(...r));
     });
   }
-  function path(d,color,dashed=false){
-    const el=document.createElementNS('http://www.w3.org/2000/svg','path');
+  const NS='http://www.w3.org/2000/svg';
+  function pathsForRow(values,local){
+    const points=indices=>indices.map(j=>[xFor(j),yFor(j,values[j])]);
+    const curve=a=>a.map((p,j)=>`${j?'L':'M'}${p[0].toFixed(2)} ${p[1].toFixed(2)}`).join(' ');
+    if(local) return [{d:curve(points([0,1,2,3,4,5,6,7])),dashed:false}];
+    const [cost,failed]=points([4,6]);
+    const centerX=xFor(5);
+    const interpolate=x=>cost[1]+(failed[1]-cost[1])*(x-cost[0])/(failed[0]-cost[0]);
+    return [
+      {d:curve(points([0,1,2,3,4])),dashed:false},
+      // Do not put an invented energy value in the missing cloud dimension.
+      {d:`M${cost[0]} ${cost[1]} L${centerX-7} ${interpolate(centerX-7)} `+
+         `M${centerX+7} ${interpolate(centerX+7)} L${failed[0]} ${failed[1]}`,dashed:true},
+      {d:curve(points([6,7])),dashed:false}
+    ];
+  }
+  function path(parent,d,color,dashed=false,focused=false,rowIndex=null){
+    const el=document.createElementNS(NS,'path');
     el.setAttribute('d',d);
     el.setAttribute('stroke',color);
-    el.setAttribute('stroke-width','1.4');
-    el.setAttribute('stroke-opacity','0.78');
+    el.setAttribute('stroke-width',focused?'2.8':'1.4');
+    el.setAttribute('stroke-opacity',focused?'1':'0.78');
     el.setAttribute('stroke-linejoin','round');
     el.setAttribute('stroke-linecap','round');
     if(dashed) el.setAttribute('stroke-dasharray','5 4');
     el.setAttribute('fill','none');
-    overlay.appendChild(el);
+    if(focused){
+      el.classList.add('pc-focus-path');
+      el.dataset.row=String(rowIndex);
+      el.style.display='none';
+      el.style.pointerEvents='none';
+    }
+    parent.appendChild(el);
+    return el;
   }
+  // The focused SVG stays transparent to pointer events; the WebGL pick
+  // canvas supplies mouse coordinates without obstructing Plotly brushing.
+  let hover=container.querySelector('svg.pc-hover-overlay');
+  if(!hover){
+    hover=document.createElementNS(NS,'svg');
+    hover.setAttribute('class','pc-hover-overlay');
+    Object.assign(hover.style,{position:'absolute',top:'0',left:'0',
+      width:'100%',height:'100%',pointerEvents:'none',zIndex:'6',overflow:'hidden'});
+    container.appendChild(hover);
+  }
+  hover.setAttribute('viewBox',`0 0 ${w} ${h}`);
+  hover.setAttribute('width',w);
+  hover.setAttribute('height',h);
+  hover.replaceChildren();
+  const focus=document.createElementNS(NS,'g');
+  hover.appendChild(focus);
+  gd.__pcHoverSegments=[];
   rows.forEach((row,i)=>{
-    if(row.local) return;
     const values=allValues[i];
     if(!allowed(values)) return;
     const color=phaseColors[row.pj];
-    const points=(indices)=>indices.map(j=>[xFor(j),yFor(j,values[j])]);
-    const curve=a=>a.map((p,j)=>`${j?'L':'M'}${p[0].toFixed(2)} ${p[1].toFixed(2)}`).join(' ');
-    path(curve(points([0,1,2,3,4])),color);
-    const [cost,failed]=points([4,6]);
-    // A deliberate small gap exactly at the energy axis signifies "no data".
-    const centerX=xFor(5);
-    const interpolate=x=>cost[1]+(failed[1]-cost[1])*(x-cost[0])/(failed[0]-cost[0]);
-    path(`M${cost[0]} ${cost[1]} L${centerX-7} ${interpolate(centerX-7)} `+
-         `M${centerX+7} ${interpolate(centerX+7)} L${failed[0]} ${failed[1]}`,
-         color,true);
-    path(curve(points([6,7])),color);
+    const segments=pathsForRow(values,row.local);
+    if(!row.local) segments.forEach(s=>path(overlay,s.d,color,s.dashed));
+    gd.__pcHoverSegments.push({
+      index:i,segments:segments.flatMap(s=>lineSegments(s.d))
+    });
+    segments.forEach(s=>path(focus,s.d,color,s.dashed,true,i));
   });
+  if(gd.__pcHoverIndices &&
+     !gd.__pcHoverIndices.some(index=>gd.__pcHoverSegments.some(item=>item.index===index)))
+    gd.__pcHoverIndices=null;
+  setPCHover(gd,gd.__pcHoverIndices);
   window.__cloudBridgeCount=rows.filter(r=>!r.local).length;
 }
 
@@ -331,6 +436,7 @@ function drawPC(R){
   const tv=[-2,-1.5,-1,-0.5,0,0.5], f=dimFonts();
   const gd=document.getElementById('pc');
   gd.__cloudRows=rows;
+  gd.__pcHoverIndices=null;
   return Plotly.react('pc',[{type:'parcoords',line:{color:rows.map(r=>r.pj),colorscale:[[0,COL.phase1],[0.5,COL.phase2],[1,COL.phase3]],cmin:1,cmax:3},
     labelfont:f.labelfont, tickfont:f.tickfont, rangefont:f.rangefont,
     dimensions:[{label:'Modell',values:rows.map(r=>r.mi),tickvals:M.map((_,i)=>i),ticktext:M.map(m=>m.label),...f},
@@ -345,6 +451,9 @@ function drawPC(R){
     .then(()=>{
       if(!gd.__cloudOverlayBound){
         gd.__cloudOverlayBound=true;
+        gd.addEventListener('pointermove',event=>updatePCHoverFromPointer(gd,event));
+        gd.addEventListener('pointerdown',()=>setPCHover(gd,null));
+        gd.addEventListener('pointerleave',()=>setPCHover(gd,null));
         gd.on('plotly_afterplot',()=>requestAnimationFrame(()=>drawCloudPaths(gd.__cloudRows)));
         gd.on('plotly_restyle',()=>requestAnimationFrame(()=>drawCloudPaths(gd.__cloudRows)));
       }
@@ -363,6 +472,7 @@ function resizeCharts(){
 function applyChart(){
   const v=(document.querySelector('input[name=chart]:checked')||{value:'emb'}).value;
   st.chart=v;
+  if(v!=='pc') setPCHover(document.getElementById('pc'),null);
   rememberChart(v);
   document.getElementById('pane-emb').classList.toggle('active', v==='emb');
   document.getElementById('pane-pc').classList.toggle('active', v==='pc');

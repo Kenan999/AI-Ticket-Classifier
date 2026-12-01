@@ -139,6 +139,8 @@ def group_kind(rows):
             metadata.append(request.get("_observation", {}) if isinstance(request, dict) else {})
         except (TypeError, ValueError):
             metadata.append({})
+    if any(item.get("run_kind") == "parallel" for item in metadata):
+        return "parallel"
     if any(item.get("run_kind") == "loop" and not item.get("batch") for item in metadata):
         return "loop"
     if metadata and all(item.get("run_kind") == "single" for item in metadata):
@@ -159,6 +161,22 @@ def loop_marker(rows):
                 '<circle cx="13" cy="12" r="1.15" fill="#9aa9e8"/>'
                 '<circle cx="17" cy="12" r="1.15" fill="#9aa9e8"/>')
         alt = "conversation-static"
+    elif kind == "parallel":
+        try:
+            info = json.loads(rows[0].get("request_json") or "{}").get("_observation", {})
+            count = info.get("concurrency")
+        except (TypeError, ValueError, AttributeError):
+            count = 2
+        count = count if count in (2, 3) else 2
+        ys = (7, 17) if count == 2 else (5, 12, 19)
+        # Distinct parallel lanes: no turning loop arrow or fallback warning.
+        path = "".join(
+            f'<path d="M3 {y}H20m-4-3 4 3-4 3" fill="none" '
+            f'stroke="#8b95a5" stroke-width="1.8" stroke-linecap="round" '
+            f'stroke-linejoin="round"/>'
+            for y in ys
+        )
+        alt = f"parallel-{count}"
     elif kind == "loop":
         arrow = '<path d="M7 7h10v3l4-4-4-4v3H5v6h2zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2z" fill="#8b95a5"/>'
         if fallback_summary(rows) is not None:
@@ -711,6 +729,8 @@ def render():
         vertical-align: middle; background: transparent;
     }
     [data-testid="stExpander"] summary img[alt="conversation-static"],
+    [data-testid="stExpander"] summary img[alt="parallel-2"],
+    [data-testid="stExpander"] summary img[alt="parallel-3"],
     [data-testid="stExpander"] summary img[alt="loop-slot"],
     [data-testid="stExpander"] summary img[alt="loop-animated"],
     [data-testid="stExpander"] summary img[alt="loop-animated-fallback"] {
@@ -842,6 +862,7 @@ def render():
         st.error("Observation-Datenbank nicht lesbar oder noch nicht initialisiert.")
         return
     stage_labels = {"all":"All stages", "classification":"Ticket classification",
+                    "parallel-test":"Paralleltest (LLM Configuration)",
                     "conversation-routing":"Conversation routing / greetings", "chat-response":"Chat responses",
                     "chat-legacy":"Older chat records (stage unknown)", "evaluation":"Dataset evaluation"}
     stage_filter = st.selectbox("LLM usage stage", list(stage_labels), format_func=stage_labels.get)
@@ -926,6 +947,17 @@ def render():
                  + f" `{run_cost(requests)}`")
         with status_expander(label, requests, run_id, final_status):
             st.caption(f"Lauf-Kennung: {run_id}")
+            if group_kind(requests) == "parallel":
+                try:
+                    info = json.loads(requests[0].get("request_json") or "{}").get("_observation", {})
+                    parallel_count = info.get("concurrency", len(requests))
+                except (ValueError, TypeError, AttributeError):
+                    parallel_count = len(requests)
+                completed = sum(row["completed_at"] is not None and row["error_json"] is None
+                                for row in requests)
+                st.caption(f"Echter LLM-Configuration-Paralleltest: {parallel_count} "
+                           f"gleichzeitige Tickets · {completed}/{len(requests)} erfolgreich. "
+                           "Kein Fallback und keine simulierte Phasenprojektion.")
             costs = [effective_cost(r) for r in requests]
             known = [cost for cost in costs if cost is not None]
             st.caption(f"Geschätzte Standardkosten: ${sum(known):.8f} · {len(known)}/{len(costs)} Anfragen mit Kostendaten" if known else "Kosten dieses Laufs unbekannt")

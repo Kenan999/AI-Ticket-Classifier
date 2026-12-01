@@ -172,20 +172,65 @@ def _send(provider, model, ticket, settings, *, timeout):
     return _extract(provider, json.loads(body))
 
 
-def _single(slot, gate, provider, model, settings, transport, timeout):
+def _send_with_usage(provider, model, ticket, settings, *, timeout):
+    """Real model call returning only safe usage metadata, never response text."""
+    from backend.llms.local.config import configured_endpoint
+    payload = payload_for(provider, model, ticket, settings)
+    data = json.dumps(payload).encode("utf-8")
+    if provider == "openai":
+        endpoint = "https://api.openai.com/v1/chat/completions"
+        headers = {"Authorization": "Bearer " + os.environ["OPENAI_API_KEY"]}
+    elif provider == "gemini":
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", model):
+            raise ValueError("Invalid model name")
+        endpoint = ("https://generativelanguage.googleapis.com/v1beta/models/"
+                    + quote(model, safe="._-") + ":generateContent")
+        headers = {"x-goog-api-key": os.environ["GEMINI_API_KEY"]}
+    else:
+        endpoint = configured_endpoint()
+        if urlsplit(endpoint).hostname not in ("localhost", "127.0.0.1"):
+            raise ValueError("Local endpoint is not loopback")
+        headers = {}
+    req = Request(endpoint, data=data, method="POST",
+                  headers={"Content-Type": "application/json", **headers})
+    with urlopen(req, timeout=timeout) as response:
+        body = response.read(MAX_RESPONSE_BYTES + 1)
+    if len(body) > MAX_RESPONSE_BYTES:
+        raise ValueError("Response exceeded safety limit")
+    document = json.loads(body)
+    _extract(provider, document)
+    # Classification text and input tickets are deliberately not stored.
+    return {"valid": True, "observation_response": {
+        "model": document.get("model"), "modelVersion": document.get("modelVersion"),
+        "usage": document.get("usage", {}),
+        "usageMetadata": document.get("usageMetadata", {}),
+        "classification_valid": True,
+    }}
+
+
+def _single(slot, gate, provider, model, settings, transport, timeout, tickets):
     try:
         gate.wait(timeout=5)
     except Exception:
+        now = datetime.now(timezone.utc).isoformat()
         return {"ticket_slot": slot, "success": False, "latency_s": None,
-                "error": "barrier"}
+                "error": "barrier", "started_at": now, "completed_at": now,
+                "http_status": None, "telemetry": None}
+    started_at = datetime.now(timezone.utc).isoformat()
     start = perf_counter()
+    telemetry = None
+    http_status = None
     try:
-        valid = transport(provider, model, TICKETS[slot], settings, timeout=timeout)
+        outcome = transport(provider, model, tickets[slot], settings, timeout=timeout)
+        valid = outcome.get("valid") if isinstance(outcome, dict) else outcome
         if not valid:
             raise ValueError("Invalid classification schema")
+        telemetry = outcome.get("observation_response") if isinstance(outcome, dict) else None
+        http_status = 200
     except HTTPError as exc:
         # Status only; never read or expose provider response/error bodies.
         error = f"http_{exc.code}"
+        http_status = exc.code
     except TimeoutError:
         error = "timeout"
     except URLError as exc:
@@ -200,19 +245,26 @@ def _single(slot, gate, provider, model, settings, transport, timeout):
         error = "request_error"
     else:
         error = None
+    elapsed = round(perf_counter() - start, 5)
     return {"ticket_slot": slot, "success": error is None,
-            "latency_s": round(perf_counter() - start, 5),
-            "error": error}
+            "latency_s": elapsed, "error": error, "http_status": http_status,
+            "started_at": started_at,
+            "completed_at": datetime.now(timezone.utc).isoformat(),
+            "telemetry": telemetry}
 
 
 def run_benchmark(provider, model, settings, *, transport=None,
-                  timeout=30, levels=CONCURRENCY_LEVELS):
+                  timeout=30, levels=CONCURRENCY_LEVELS, tickets=TICKETS):
     """Perform levels 1,2,3 as parallel independent calls for each level."""
     settings = validate(provider, model, settings)
     if not (1 <= timeout <= 120):
         raise ValueError("Timeout outside supported benchmark range")
+    if (not isinstance(tickets, (tuple, list)) or not 1 <= len(tickets) <= 3
+            or any(not isinstance(ticket, str) or not ticket.strip()
+                   or len(ticket) > 2000 for ticket in tickets)):
+        raise ValueError("Provide one to three nonempty test tickets (max 2000 characters each)")
     if any(not isinstance(n, int) or isinstance(n, bool)
-           or n < 1 or n > len(TICKETS) for n in levels):
+           or n < 1 or n > len(tickets) for n in levels):
         raise ValueError("Invalid concurrency level")
     if transport is None:
         message = readiness(provider, model)
@@ -228,7 +280,7 @@ def run_benchmark(provider, model, settings, *, transport=None,
         start = perf_counter()
         with ThreadPoolExecutor(max_workers=n, thread_name_prefix="classifier-load") as pool:
             futures = [pool.submit(_single, slot, gate, provider, model, settings,
-                                   transport, timeout)
+                                   transport, timeout, tickets)
                        for slot in range(n)]
             checks = [future.result() for future in as_completed(futures)]
         wall = round(perf_counter() - start, 5)
