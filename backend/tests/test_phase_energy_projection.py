@@ -61,12 +61,47 @@ class PhaseEnergyProjectionTests(unittest.TestCase):
         self.assertIn("function updatePCHoverFromPointer(gd,event)", html)
         self.assertIn("function lineSegments(d)", html)
         self.assertIn("canvas.gl-canvas-context, canvas.gl-canvas-focus", html)
-        self.assertIn("cloud.style.opacity=active?", html)
-        self.assertIn("path(focus,s.d,color,s.dashed,true,i)", html)
+        self.assertIn("bridge.style.opacity=active?", html)
+        self.assertIn("path(focus,s.d,color,s.dashed,true,i,s.bridgeKind)", html)
         self.assertIn("gd.addEventListener('pointermove'", html)
         self.assertIn("gd.addEventListener('pointerleave'", html)
         self.assertIn("const ticks=gd.querySelector('.axis')", html)
         self.assertIn("if(event.buttons) return", html)
+
+    def test_both_charts_have_a_reversible_browser_fullscreen_button(self):
+        from backend.ui.phase_load_dashboard import component_html
+
+        html = component_html("light")
+        self.assertEqual(html.count('type="radio" name="chart"'), 2)
+        self.assertEqual(html.count('id="fullscreenToggle"'), 1)
+        self.assertIn('aria-label="Diagramm im Vollbild anzeigen"', html)
+        self.assertIn('document.documentElement.requestFullscreen()', html)
+        self.assertIn('document.exitFullscreen()', html)
+        self.assertIn("document.addEventListener('fullscreenchange',syncFullscreenToggle)", html)
+        self.assertIn("fullscreenToggle.setAttribute('aria-pressed',String(active))", html)
+        self.assertIn('requestAnimationFrame(resizeCharts)', html)
+        self.assertIn(':root:fullscreen', html)
+        self.assertIn("if(v!=='pc') setPCHover(", html)
+
+    def test_parallel_coordinates_skip_local_api_cost_with_dashed_bridge(self):
+        from backend.ui.phase_load_dashboard import component_html
+        html = component_html("light")
+        # Never assign the synthetic zero cost to a local chart dimension.
+        self.assertIn("cost:r.m.location==='local'?null:r.ph[k].cost*1e6", html)
+        self.assertIn("{label:'API-Kosten (µ$/Ticket)'", html)
+        self.assertNotIn("{label:'API-Kosten geschätzt", html)
+        # For local models: elapsed time (axis 3) -> energy (axis 5).
+        self.assertIn("{d:curve(points([3,5])),dashed:true,bridgeKind:'api-cost'}", html)
+        self.assertIn("{d:curve(points([0,1,2,3])),dashed:false}", html)
+        self.assertIn("{d:curve(points([5,6,7])),dashed:false}", html)
+        # Cloud models still have an explicitly absent energy dimension.
+        self.assertIn("bridgeKind:'energy'", html)
+        self.assertIn("path(overlay,s.d,color,s.dashed,false,null,s.bridgeKind)", html)
+        self.assertIn("segments.forEach(s=>path(focus,s.d,color,s.dashed,true,i,s.bridgeKind))", html)
+        self.assertIn("i===4 || i===5 || !dim.constraintrange", html)
+        # Local tooltips show no fake price or cost estimate.
+        self.assertIn("'\x3cbr>API-Kosten: nicht anwendbar (lokales LLM; keine API-Gebühren)'", html)
+        self.assertEqual(html.count('type="radio" name="chart"'), 2)
 
     def test_no_ticket_count_control_and_concurrency_is_one_two_three(self):
         from streamlit.testing.v1 import AppTest

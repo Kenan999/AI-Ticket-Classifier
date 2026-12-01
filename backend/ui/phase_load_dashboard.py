@@ -16,6 +16,9 @@ import streamlit as st
 from plotly.offline import get_plotlyjs
 
 from backend.llm_usage_comparison.phase_projection import load_baselines
+from backend.llm_usage_comparison.reference_evidence import (
+    verified_v3_models, saved_http_runs,
+)
 
 TEMPLATE = Path(__file__).with_name("phase_load_component.html")
 TOKEN_CHOICES = [16, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024]
@@ -166,8 +169,17 @@ def component_html(streamlit_theme: str = "auto", controls: dict | None = None) 
     LLM provider, write files, or change actual inference settings.
     """
     base = load_baselines()
+    # The V3 accuracy comes from actual stored 1,800-ticket CSVs when present.
+    # HTTP load trials remain separate from batch-based scenario projections.
+    evidence = verified_v3_models(base["models"])
     payload = {
-        "models": base["models"], "weights": WEIGHTS,
+        "models": evidence["models"], "weights": WEIGHTS,
+        "evaluation_evidence": {
+            "verified": evidence["verified_count"],
+            "total": evidence["total_count"],
+            "snapshot_disagreements": evidence["snapshot_disagreements"],
+        },
+        "http_measurements": saved_http_runs(),
         "defaults": base["defaults"],
         "ref_max_tokens": base["ref_max_tokens"],
         "ref_retries": base["ref_retries"],
@@ -278,26 +290,50 @@ def render_live_parallel_test(concurrency: int) -> None:
 
 def render():
     """Keep shared top navigation visible; display the original interactive app."""
-    # Size the embedded dashboard to the actual browser viewport. Previously
-    # min(900px, ...) capped it at 900px even on large Safari windows, leaving
-    # the bottom hundreds of pixels unused. The Streamlit element container
-    # must grow too, otherwise the iframe overflows its 810px layout slot.
+    # LLM Configuration is a one-viewport dashboard: the native top navigation
+    # stays visible, and only the left Streamlit sidebar scrolls. Streamlit's
+    # default main content adds 128px above and 160px below the content, and
+    # st.iframe(height=810) reserves its own 810px flex slot even if CSS shrinks
+    # the actual iframe. Override both dimensions together to avoid blank space
+    # and a second (main-page) scrollbar at any browser window height.
     st.html("""<style>
-    :root { --phase-load-height: max(230px, calc(100dvh - 202px)); }
-    @media (min-width: 768px) {
-      :root { --phase-load-height: max(230px, calc(100dvh - 238px)); }
+    :root { --phase-load-height: calc(100dvh - 72px); }
+    [data-testid="stMain"] {
+      overflow-y: hidden !important;
+      overscroll-behavior-y: none;
     }
-    iframe[data-testid="stIFrame"],
+    [data-testid="stMainBlockContainer"] {
+      box-sizing: border-box !important;
+      height: 100dvh !important;
+      max-height: 100dvh !important;
+      min-height: 0 !important;
+      padding: 64px 16px 8px !important;
+      overflow: hidden !important;
+    }
+    [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] {
+      height: 100% !important;
+      min-height: 0 !important;
+      gap: 0 !important;
+    }
     div[data-testid="stElementContainer"]:has(> iframe[data-testid="stIFrame"]) {
+      flex: 0 0 var(--phase-load-height) !important;
       height: var(--phase-load-height) !important;
       min-height: 0 !important;
+    }
+    iframe[data-testid="stIFrame"] {
+      display: block !important;
+      height: var(--phase-load-height) !important;
+      min-height: 0 !important;
+    }
+    [data-testid="stSidebarContent"] {
+      overflow-y: auto !important;
+      overscroll-behavior-y: contain;
     }
     </style>""")
     st.set_page_config(page_title="LLM Configuration", layout="wide",
                        initial_sidebar_state="expanded")
     base = load_baselines()
     controls = sidebar_controls(base)
-    st.title("LLM Configuration")
     selected = st.context.theme.get("type") or "auto"
     st.iframe(component_html(selected, controls), height=810)
 
