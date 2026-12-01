@@ -34,7 +34,7 @@ def _plotly_javascript() -> str:
 
 def _default_controls(base: dict) -> dict:
     return {"phase3": dict(base["defaults"]["phase3"]),
-            "concurrency": 1, "qwen_keep": True, "energy_active_w": 30}
+            "concurrency": 1, "energy_active_w": 30}
 
 
 def _saved_parallel_runs() -> tuple[dict | None, dict | None]:
@@ -84,41 +84,19 @@ def _model_key(model: dict) -> str:
 
 
 def _reset_sidebar() -> None:
-    """Restore the measured V3 reference and the best saved parallel run.
+    """Restore the stored V3 baseline, never an unrelated best parallel run.
 
-    Never change live inference parameters, active priority or stored results.
+    Reset only simulation sliders; preserve all stored tests and the real-test
+    model selection. The saved V3 results remain the Phase-3 starting point.
     """
-    base = load_baselines()
-    defaults = _default_controls(base)
-    _, best = _saved_parallel_runs()
-    if best:
-        from backend.llm_usage_comparison.simulator import available_models
-        available = {_model_key(item) for item in available_models()}
-        selected = best["provider"] + ":" + best["model"]
-        if selected in available:
-            defaults["concurrency"] = best["concurrency"]
-            st.session_state["real-parallel-model"] = selected
-            st.session_state["parallel-reset-notice"] = (
-                f"Gespeicherten Bestwert geladen: {best['model']}, "
-                f"{best['concurrency']} Tickets, {best['succeeded']}/{best['requests']} "
-                f"erfolgreich, {best['wall_s']:.2f} s. "
-                "Die Phase-3-Regler stehen auf der V3-Referenz."
-            )
-        else:
-            st.session_state["parallel-reset-notice"] = (
-                "Das bisher beste Testmodell ist derzeit nicht auswählbar; "
-                "Phase 3 wurde auf die V3-Referenz zurückgesetzt."
-            )
-    else:
-        st.session_state["parallel-reset-notice"] = (
-            "Keine vollständig erfolgreiche Messung gespeichert; "
-            "Phase 3 wurde auf die V3-Referenz zurückgesetzt."
-        )
+    defaults = _default_controls(load_baselines())
     for key, value in defaults["phase3"].items():
         st.session_state["phase3_" + key] = value
     st.session_state["phase3_concurrency"] = defaults["concurrency"]
-    st.session_state["phase3_qwen_keep"] = defaults["qwen_keep"]
     st.session_state["phase3_energy_active_w"] = defaults["energy_active_w"]
+    st.session_state["parallel-reset-notice"] = (
+        "Gespeicherte V3-Referenz geladen; reale Paralleltests bleiben unverändert."
+    )
 
 
 def sidebar_controls(base: dict) -> dict:
@@ -127,39 +105,41 @@ def sidebar_controls(base: dict) -> dict:
     with st.sidebar:
         st.header("Steuerung")
         st.subheader("Phase 3")
-        temperature = st.slider("Temperatur", min_value=0.0, max_value=2.0,
+        temperature = st.slider("Temperatur (Änderung zu V3)", min_value=0.0, max_value=2.0,
                                 value=float(defaults["temperature"]), step=0.05,
-                                key="phase3_temperature")
+                                key="phase3_temperature",
+                                help="0 entspricht für jedes Modell seiner gespeicherten "
+                                     "V3-Referenztemperatur. Ein höherer Wert simuliert "
+                                     "eine Temperaturerhöhung gegenüber dieser Referenz.")
         max_tokens = st.select_slider("Maximale Token", options=TOKEN_CHOICES,
                                       value=defaults["max_tokens"], key="phase3_max_tokens")
         retries = st.slider("Wiederholungen", 0, 5, defaults["retries"],
                             key="phase3_retries")
         concurrency = st.radio("Gleichzeitige Anfragen", options=[1, 2, 3],
                                horizontal=True, key="phase3_concurrency")
-        qwen = st.checkbox("Qwen3: gespeicherte Temperatur 0,45 in Phase 3 beibehalten",
-                           value=True, key="phase3_qwen_keep")
         st.subheader("Energieverbrauch (nur lokale LLMs)")
         energy_active_w = st.slider(
             "Angenommene Leistungsaufnahme (W)", 5, 150, 30, 5,
             key="phase3_energy_active_w",
             help="Nur eine veränderbare Geräteannahme, keine gemessene Leistung. "
-                 "Stromverbrauch = 30 W (Startannahme) × Laufzeit / 3.600. "
+                 "Energie = angenommene Watt × projizierte Laufzeit / 3.600. "
+                 "In diesem Modell erhöht höhere Temperatur die Laufzeit "
+                 "und damit die geschätzte Energie lokaler LLMs; "
                  "Cloud-Modelle haben keinen lokalen Energiewert.",
         )
-        st.caption("Schätzung in Wh/Ticket: Leistung × Modelllaufzeit / 3.600. "
-                   "Bei mehreren gleichzeitigen Anfragen wird keine zusätzliche "
-                   "Energiewirkung angenommen; dafür fehlen Messdaten.")
+        st.caption("Lokale LLMs: höhere Temperatur → höhere Energie-Schätzung "
+                   "(Modellannahme, keine Strommessung). Cloud-Energie unbekannt. "
+                   "Parallelbetrieb wird mangels Messdaten nicht zusätzlich skaliert.")
         st.button("Zurücksetzen", on_click=_reset_sidebar, use_container_width=True)
-        st.caption("Zurücksetzen lädt die V3-Referenz und, falls vorhanden, "
-                   "den besten vollständig erfolgreichen gespeicherten Paralleltest "
-                   "nach Tickets pro Sekunde. Keine echte Modellkonfiguration wird geändert.")
+        st.caption("Zurücksetzen lädt die gespeicherte V3-Referenz inklusive "
+                   "1 Anfrage; bestehende Paralleltests und echte Modelle bleiben unverändert.")
         if st.session_state.get("parallel-reset-notice"):
             st.info(st.session_state["parallel-reset-notice"])
         st.caption("Berechnung: Vorschau aus den gemessenen V3-Referenzwerten")
         render_live_parallel_test(concurrency)
     return {"phase3": {"temperature": temperature, "max_tokens": max_tokens,
                         "retries": retries}, "concurrency": concurrency,
-            "qwen_keep": qwen, "energy_active_w": energy_active_w}
+            "energy_active_w": energy_active_w}
 
 
 def component_html(streamlit_theme: str = "auto", controls: dict | None = None) -> str:

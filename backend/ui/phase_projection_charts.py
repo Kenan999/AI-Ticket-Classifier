@@ -53,11 +53,10 @@ def _reset():
         st.session_state[KEY + ph + "-m"] = int(c["max_tokens"])
         st.session_state[KEY + ph + "-r"] = int(c["retries"])
     st.session_state[KEY + "conc"] = 1
-    st.session_state[KEY + "qwen"] = True
 
 
 def sidebar_controls():
-    """Sliders in the left sidebar; returns (cfg, concurrency, qwen_keep_saved)."""
+    """Sliders in the left sidebar; returns (cfg, concurrency)."""
     base = pp.load_baselines()
     cfg = {}
     with st.sidebar:
@@ -73,8 +72,10 @@ def sidebar_controls():
             d = base["defaults"][ph]
             with st.expander(pp.PHASE_LABEL[ph], expanded=(ph == "phase3")):
                 cfg[ph] = {
-                    "temperature": st.slider("Temperatur", 0.0, 2.0, float(d["temperature"]), 0.05,
-                                             key=KEY + ph + "-t"),
+                    "temperature": st.slider(
+                        "Temperatur (Änderung zu V3)" if ph == "phase3" else "Temperatur",
+                        0.0, 2.0, float(d["temperature"]), 0.05,
+                        key=KEY + ph + "-t"),
                     "max_tokens": st.select_slider("Max. Tokens", options=TOKEN_CHOICES,
                                                    value=int(d["max_tokens"]), key=KEY + ph + "-m"),
                     "retries": st.slider("Wiederholungen", 0, 4, int(d["retries"]), 1,
@@ -82,24 +83,23 @@ def sidebar_controls():
                 }
         conc = st.slider("Gleichzeitige Anfragen", 1, 3, 1, 1, key=KEY + "conc",
                          help="Latenz × c^b, b aus der Dauer-gegen-Batchgröße-Anpassung (Proxy, keine echten Parallelläufe).")
-        qwen = st.checkbox("Qwen3 behält gespeicherte T = 0,45 in Phase 3", value=True, key=KEY + "qwen")
         st.button("Zurücksetzen", key=KEY + "reset", on_click=_reset, use_container_width=True)
-    return cfg, conc, qwen
+    return cfg, conc
 
 
 @st.cache_data(show_spinner=False)
-def _embedding(cfg_json, conc, qwen, mtime):
-    rows = pp.project_all(json.loads(cfg_json), conc, qwen)
+def _embedding(cfg_json, conc, mtime):
+    rows = pp.project_all(json.loads(cfg_json), conc)
     coords, method = pp.embed_2d(rows)
     return coords, method
 
 
-def _layout(cfg, conc, qwen):
+def _layout(cfg, conc):
     """Embedding for the current sliders, rotated onto the default-config layout so it stays recognisable."""
     base = pp.load_baselines()
     mtime = pp.BASELINES.stat().st_mtime
-    coords, method = _embedding(json.dumps(cfg, sort_keys=True), conc, qwen, mtime)
-    ref, _ = _embedding(json.dumps(base["defaults"], sort_keys=True), 1, True, mtime)
+    coords, method = _embedding(json.dumps(cfg, sort_keys=True), conc, mtime)
+    ref, _ = _embedding(json.dumps(base["defaults"], sort_keys=True), 1, mtime)
     return pp.align(coords, ref), method
 
 
@@ -180,8 +180,8 @@ def render_sidebar():
 def render_charts():
     """Call at the end of the LLM Configuration page; draws sidebar controls and both charts."""
     _style_css()
-    cfg, conc, qwen = sidebar_controls()
-    rows = pp.project_all(cfg, conc, qwen)
+    cfg, conc = sidebar_controls()
+    rows = pp.project_all(cfg, conc)
     st.markdown(
         '<div class="ops-chart-heading">Phasenprojektion · Modellprofile'
         '<span>8 Modelle × 3 Phasen · geschätzt aus gemessener V3-Basis</span></div>',
@@ -191,7 +191,7 @@ def render_charts():
         with left:
             st.markdown('<div class="phaseproj-title">Ähnlichkeit der Profile</div>', unsafe_allow_html=True)
             with st.spinner("Berechne UMAP-Einbettung (beim ersten Start einige Sekunden)"):
-                coords, method = _layout(cfg, conc, qwen)
+                coords, method = _layout(cfg, conc)
             sub = ("UMAP 2D · n_neighbors=5 · random_state=42 · Punkt = Modell × Phase, nah beieinander = ähnliches "
                    "Profil aus Genauigkeit, Zeit, Kosten, Fehlerrate" if method == "UMAP" else
                    "UMAP nicht verfügbar – PCA-Projektion (numpy) · Punkt = Modell × Phase")

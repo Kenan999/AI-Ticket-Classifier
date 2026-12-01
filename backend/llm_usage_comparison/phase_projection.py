@@ -37,7 +37,7 @@ def attempts(p: float, retries: int) -> float:
 
 
 def project_model(model: dict, cfg: dict, conc: int, ref_tokens: int, ref_retries: int,
-                  qwen_keep_saved: bool = True, energy_active_w: float = 30.0) -> dict:
+                  energy_active_w: float = 30.0, ref_phase3_temperature: float = 0.0) -> dict:
     """Project one model for Phase 1/2/3. `cfg[phase] = {temperature, max_tokens, retries}`."""
     p, t3 = model["p"], model["T_ref"]
     a3 = attempts(p, ref_retries)
@@ -45,7 +45,11 @@ def project_model(model: dict, cfg: dict, conc: int, ref_tokens: int, ref_retrie
     out = {}
     for ph in PHASES:
         c = cfg[ph]
-        temp = t3 if (ph == "phase3" and model["id"] == "qwen3" and qwen_keep_saved) else c["temperature"]
+        # Phase-3 slider expresses a change relative to each model's V3
+        # reference temperature, not an absolute temperature override.
+        # This preserves measured V3 results on reset for ALL models.
+        temp = (t3 + c["temperature"] - ref_phase3_temperature
+                if ph == "phase3" else c["temperature"])
         r_t = (1 + temp) / (1 + t3)
         r_m = c["max_tokens"] / ref_tokens
         r_a = attempts(p, c["retries"]) / a3
@@ -56,8 +60,10 @@ def project_model(model: dict, cfg: dict, conc: int, ref_tokens: int, ref_retrie
         t = t1 * (conc ** model["b"]) if model.get("b") is not None else t1
         # Only the untouched reference configuration at c=1 equals the measurement itself.
         at_ref = (r_t == 1 and r_m == 1 and r_a == 1 and conc == 1)
-        # Local-device estimate only: explicit assumed Watts × projected seconds
-        # per ticket at one request / 3,600. Power is not measured. Cloud energy
+        # Only local models receive energy projections. Under the model's
+        # assumed temperature-to-runtime relationship, higher temperature
+        # increases projected local Wh; no electrical telemetry is available.
+        # Single request Wh = assumed Watts × projected seconds / 3,600. Cloud energy
         # remains unknown; parallel-use energy is not inferred from latency.
         energy_wh = (energy_active_w * t1 / 3600
                      if model.get("location") == "local" else None)
@@ -69,14 +75,13 @@ def project_model(model: dict, cfg: dict, conc: int, ref_tokens: int, ref_retrie
     return out
 
 
-def project_all(cfg: dict, conc: int, qwen_keep_saved: bool = True,
-                energy_active_w: float = 30.0) -> list[dict]:
+def project_all(cfg: dict, conc: int, energy_active_w: float = 30.0) -> list[dict]:
     """One row per model x phase, ready for plotting."""
     base = load_baselines()
     rows = []
     for m in base["models"]:
         res = project_model(m, cfg, conc, base["ref_max_tokens"], base["ref_retries"],
-                            qwen_keep_saved, energy_active_w)
+                            energy_active_w, base["defaults"]["phase3"]["temperature"])
         for ph in PHASES:
             rows.append({"model": m["label"], "model_id": m["id"], "phase": PHASE_LABEL[ph],
                          "phase_key": ph, **res[ph]})

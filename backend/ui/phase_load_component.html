@@ -117,7 +117,7 @@ function rememberChart(chosen){
   try{window.parent.sessionStorage.setItem(CHART_SESSION_KEY,chosen);}
   catch(e){try{window.sessionStorage.setItem(CHART_SESSION_KEY,chosen);}catch(_) {}}
 }
-const st = {cfg:{}, conc:D.controls.concurrency, qwen:D.controls.qwen_keep, watts:D.controls.energy_active_w, theme:'auto', chart:'emb'};
+const st = {cfg:{}, conc:D.controls.concurrency, watts:D.controls.energy_active_w, theme:'auto', chart:'emb'};
 
 function theme(){ return THEMES[st.theme] || THEMES.light; }
 function hostTheme(){
@@ -166,7 +166,6 @@ function readControls(){
   PH.forEach(ph=>{st.cfg[ph]={...DEF[ph]};});
   st.cfg.phase3={...D.controls.phase3};
   st.conc=D.controls.concurrency;
-  st.qwen=D.controls.qwen_keep;
   st.watts=D.controls.energy_active_w;
   applyTheme();
 }
@@ -175,7 +174,11 @@ function readControls(){
 const attempts = (p,R)=>{let s=0;for(let k=0;k<=R;k++)s+=Math.pow(p,k);return s;};
 function projectCfg(m, c, isP3){
   const p=m.p, T3=m.T_ref, A3=attempts(p,REF_R), F3=Math.pow(p,REF_R+1);
-  let T=c.temperature; if(isP3 && m.id==='qwen3' && st.qwen) T=T3;
+  // The shared Phase-3 slider is a temperature CHANGE from the real V3
+  // baseline for every model, never a model-specific fixed-temperature lock.
+  // Thus a reset (delta 0) preserves all eight stored measured outcomes,
+  // including models evaluated with different absolute temperatures.
+  const T=isP3 ? T3+(c.temperature-DEF.phase3.temperature) : c.temperature;
   const rT=(1+T)/(1+T3), rM=c.max_tokens/REF_M, rA=attempts(p,c.retries)/A3, F=Math.pow(p,c.retries+1);
   const err=Math.min(1,(1-m.acc3)*rT);
   let acc = F3<1 ? Math.min(1,Math.max(0,(1-err)*(1-F)/(1-F3))) : 0;
@@ -206,8 +209,10 @@ function projectCfg(m, c, isP3){
   // operational reliability, not misclassifications from the V3 label set.
   // For all untested conditions, keep the explicitly projected failure rate.
   const operationalFailure=exactMeasured ? chosen.errors/chosen.requests : F;
-  // Local energy: estimated power in Watts × projected runtime at one request / 3600.
-  // No measurements of electrical power, and no inference of cloud data-centre energy.
+  // Only local models have a projected energy metric. In this *assumption*,
+  // increasing temperature increases the estimated single-request runtime,
+  // so local Wh/Ticket rises monotonically; real wattage is not measured.
+  // There is no inference of cloud data-centre energy.
   // Multiple requests share hardware; energy is deliberately not scaled by the
   // concurrency latency proxy (there is no measured parallel power curve).
   const energyWh = m.location==='local' ? st.watts*t1/3600 : null;

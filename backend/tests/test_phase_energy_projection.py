@@ -35,6 +35,41 @@ class PhaseEnergyProjectionTests(unittest.TestCase):
                 else:
                     self.assertIsNone(row["energy_wh"])
 
+    def test_v3_reset_is_exact_for_all_eight_models_without_qwen_lock(self):
+        base = load_baselines()
+        rows = {r["model_id"]: r for r in project_all(base["defaults"], 1)
+                if r["phase_key"] == "phase3"}
+        self.assertEqual(len(rows), 8)
+        for model in base["models"]:
+            with self.subTest(model=model["id"]):
+                actual = rows[model["id"]]
+                self.assertAlmostEqual(actual["accuracy"], model["acc3"], places=10)
+                self.assertAlmostEqual(actual["time"], model["base_t"], places=10)
+                self.assertEqual(actual["tag"], "gemessen")
+        # Recorded Qwen V3 temperature is baseline metadata, not a frozen
+        # exception or a checkbox overriding the user temperature slider.
+        self.assertAlmostEqual(rows["qwen3"]["temperature"], .45)
+
+    def test_temperature_increases_energy_only_for_local_models(self):
+        base = load_baselines()
+        before = {r["model_id"]: r for r in project_all(base["defaults"], 1)
+                  if r["phase_key"] == "phase3"}
+        hotter = {k: dict(v) for k, v in base["defaults"].items()}
+        hotter["phase3"]["temperature"] = 1.0
+        after = {r["model_id"]: r for r in project_all(hotter, 1)
+                 if r["phase_key"] == "phase3"}
+        for model in base["models"]:
+            key = model["id"]
+            with self.subTest(model=key):
+                self.assertAlmostEqual(after[key]["temperature"], before[key]["temperature"] + 1)
+                if model["location"] == "local":
+                    self.assertGreater(after[key]["energy_wh"], before[key]["energy_wh"])
+                else:
+                    self.assertIsNone(before[key]["energy_wh"])
+                    self.assertIsNone(after[key]["energy_wh"])
+        self.assertAlmostEqual(after["qwen3"]["temperature"], 1.45)
+        self.assertGreater(after["qwen3"]["energy_wh"], before["qwen3"]["energy_wh"])
+
     def test_power_assumption_and_concurrency_do_not_fake_measurements(self):
         base = load_baselines()
         single = {r["model_id"]: r for r in project_all(base["defaults"], 1, energy_active_w=30)

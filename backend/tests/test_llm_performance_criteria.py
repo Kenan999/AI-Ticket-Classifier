@@ -85,7 +85,7 @@ class PerformanceControlsUITests(unittest.TestCase):
             app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "ui/settings.py"), default_timeout=30).run()
             self.assertFalse(app.exception)
             self.assertEqual(len(app.get("iframe")), 1)
-            temperature = next(x for x in app.slider if x.label == "Temperatur")
+            temperature = next(x for x in app.slider if x.label == "Temperatur (Änderung zu V3)")
             temperature.set_value(0.4).run()
             self.assertFalse(app.exception)
             updated = json.loads(re.search(r'<script id="dash-data" type="application/json">(.*?)</script>',
