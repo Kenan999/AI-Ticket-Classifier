@@ -3,6 +3,8 @@ import gc
 import json
 import os
 import threading
+import secrets
+import hmac
 from uuid import uuid4
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,6 +17,7 @@ from backend.llms.local_catalog import CATALOG, installed
 
 LOCK = threading.Lock()
 CURRENT = {"id": None, "model": None, "tokenizer": None}
+CONTROL_TOKEN = None
 
 def complete(payload):
     CURRENT["stage"] = "load_runtime"
@@ -146,6 +149,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(404,{"error":"Not found"})
         self.respond(200,{"object":"list","data":[{"id":x["model"],"object":"model"} for x in CATALOG if installed(x)]})
     def do_POST(self):
+        if self.path == "/_internal/stop":
+            # Authenticated owner-local shutdown, distinct from classification.
+            token = self.headers.get("X-Local-Runtime-Token", "")
+            if (self.client_address[0] not in ("127.0.0.1", "::1")
+                    or not CONTROL_TOKEN or not hmac.compare_digest(token, CONTROL_TOKEN)):
+                return self.respond(403, {"error": "Forbidden"})
+            self.respond(202, {"status": "stopping"})
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+            return
         if self.path != "/v1/chat/completions":
             return self.respond(404,{"error":"Not found"})
         ident = uuid4().hex
@@ -169,4 +181,13 @@ class Handler(BaseHTTPRequestHandler):
         finally:LOCK.release()
 
 if __name__ == "__main__":
-    ThreadingHTTPServer(("127.0.0.1",int(os.getenv("LOCAL_LLM_PORT", "18642"))),Handler).serve_forever()
+    from backend.llms.local.control import publish_token, clear_token
+    port = int(os.getenv("LOCAL_LLM_PORT", "18642"))
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    CONTROL_TOKEN = secrets.token_urlsafe(48)
+    publish_token(CONTROL_TOKEN, port)
+    try:
+        server.serve_forever(poll_interval=0.1)
+    finally:
+        server.server_close()
+        clear_token(CONTROL_TOKEN)

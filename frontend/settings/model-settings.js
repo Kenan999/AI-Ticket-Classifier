@@ -24,7 +24,7 @@
     gemini:'Gemini 3.5 Flash-Lite',
     'gemini:gemini-3.1-flash-lite':'Gemini 3.1 Flash-Lite'};
   const stateNames = {connected:'Connected',not_configured:'Not configured',
-    disconnected:'Disconnected',not_installed:'Not installed',
+    disconnected:'Disconnected',test_stopped:'Stopped in Shoply (test)',not_installed:'Not installed',
     not_served:'Not served',unverified:'Not verified'};
   let models = new Map();
   let statuses = new Map();
@@ -88,11 +88,14 @@
 
   function updateMessage() {
     if (dirty) {
-      notice.textContent = 'Changed order — select Save priority to apply.';
-      save.disabled = orderedIds.length === 0;
+      const missing = orderedIds.some(id => statuses.get(id)?.status !== 'connected');
+      notice.textContent = missing ?
+        'Saved priority unchanged. Restore unavailable models before saving a new order.' :
+        'Changed order — select Save priority to apply.';
+      save.disabled = orderedIds.length === 0 || missing;
     } else if (orderedIds.length) {
       notice.textContent = active ?
-        'Saved. The first connected model is primary; each next slot is a fallback.' :
+        'Saved. The first model stays primary even if it disconnects; fallback order is unchanged.' :
         'Default priority. Select Save priority to activate fallback.';
       save.disabled = active;
     } else {
@@ -124,7 +127,7 @@
   }
   function renderSlots() {
     strip.replaceChildren();
-    strip.setAttribute('aria-label', 'Connected classification models, left to right in fallback order');
+    strip.setAttribute('aria-label', 'Saved classification fallback order, left to right; unavailable models remain visible');
     orderedIds.forEach((id,index) => {
       const model = models.get(id);
       if (!model) return;
@@ -192,7 +195,7 @@
       provider.textContent = model.provider === 'local' ? 'LOCAL' : model.provider.toUpperCase();
       const state = document.createElement('div');
       state.className = 'staff-priority-connected';
-      state.append(badge('connected'));
+      state.append(badge(statuses.get(id)?.status || 'unverified'));
       const moves = document.createElement('div');
       moves.className = 'staff-priority-moves';
       for(const [delta,symbol] of [[-1,'←'],[1,'→']]) {
@@ -215,13 +218,52 @@
     updateMessage();
   }
   function reconcile(ids) {
-    const next = orderedIds.filter(id => ids.includes(id));
-    for (const entry of storedOrder) if (ids.includes(entry.model_id) && !next.includes(entry.model_id)) next.push(entry.model_id);
-    for (const id of ids) if (!next.includes(id)) next.push(id);
-    // A connection refresh must not mark an already saved order as edited.
-    // Only an actual user move changes the dirty state.
+    // An actual outage must NOT remove the saved primary: otherwise a stopped
+    // Qwen3 would appear silently absent rather than being tried and failing.
+    const visible = active ? [...models.keys()] : ids;
+    const next = orderedIds.filter(id => visible.includes(id));
+    for (const entry of storedOrder) if (visible.includes(entry.model_id) && !next.includes(entry.model_id)) next.push(entry.model_id);
+    for (const id of visible) if (!next.includes(id)) next.push(id);
     orderedIds = next;
     renderSlots();
+  }
+
+  async function controlModel(item, button) {
+    const cloud = item.provider !== 'local';
+    const stopping = cloud ?
+      item.status !== 'test_stopped' : item.status === 'connected';
+    if (stopping && (!active || dirty)) {
+      summary.textContent = 'Save the desired fallback priority before stopping a model.';
+      return;
+    }
+    const action = stopping ? 'stop' : 'start';
+    const label = shortNames[item.id] || item.model;
+    const question = cloud ?
+      (stopping ?
+        'Shoply will block requests to this cloud model for the fallback test. The provider itself will NOT be stopped. Continue?' :
+        'Allow Shoply to call this cloud model again?') :
+      (stopping ?
+        'This really stops the local model process. The saved fallback order stays unchanged. Continue?' :
+        'Restart the local model runtime on this MacBook?');
+    if (!window.confirm((stopping ? 'STOP ' : 'START ') + label + '?\n\n' + question)) return;
+    button.disabled = true;
+    button.textContent = stopping ? 'Stopping…' : 'Starting…';
+    const endpoint = cloud ? '/cloud-model-test-control' : '/local-runtime-control';
+    try {
+      const response = await fetch(api + endpoint, {
+        method: 'POST',
+        headers: {'Content-Type':'application/json', 'X-Local-Runtime-Control':'explicit'},
+        body: JSON.stringify({action, model_id:item.id})
+      });
+      const result = await response.json();
+      if (!response.ok) throw Error(result.error?.message || 'Model control failed');
+      await refreshStatus();
+      // Confirm the returned status rather than assuming that a click succeeded.
+    } catch (err) {
+      summary.textContent = err.message || 'Could not control this model.';
+      button.disabled = false;
+      button.textContent = stopping ? 'Stop' : 'Start';
+    }
   }
 
   async function refreshStatus() {
@@ -249,9 +291,30 @@
         detail.textContent = item.model;
         ident.append(title,detail);
         row.append(avatar(item),ident,badge(item.status));
+        const isLocal = item.provider === 'local';
+        const canControl = isLocal ?
+          (item.status === 'connected' || item.status === 'disconnected') :
+          (item.status === 'connected' || item.status === 'unverified' || item.status === 'test_stopped');
+        if (canControl) {
+          const control = document.createElement('button');
+          const stopped = isLocal ?
+            item.status === 'disconnected' : item.status === 'test_stopped';
+          control.type = 'button';
+          control.className = 'staff-local-runtime-button';
+          control.textContent = stopped ? 'Start' : 'Stop';
+          control.setAttribute('aria-label',control.textContent + ' model ' + item.label);
+          control.disabled = !stopped && (!active || dirty);
+          control.title = control.disabled ?
+            'Save the desired fallback priority before stopping this model.' :
+            (isLocal ?
+              'Stop/start the local process; the saved priority remains unchanged.' :
+              'Only blocks cloud requests in Shoply for testing; it does not stop the provider.');
+          control.addEventListener('click',() => controlModel(item,control));
+          row.append(control);
+        }
         statusList.append(row);
       }
-      summary.textContent = total + ' of ' + entries.length + ' models connected · metadata only';
+      summary.textContent = total + ' of ' + entries.length + ' models connected · cloud Stop blocks requests only within Shoply';
       checked.textContent = 'Last checked ' + new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
       reconcile(connectedIds());
     } catch(err) {
@@ -295,6 +358,7 @@
       active=true;
       dirty=false;
       updateMessage();
+      await refreshStatus();
     } catch(e) {
       error.hidden=false;
       error.textContent=e.message || 'Unable to save priority';

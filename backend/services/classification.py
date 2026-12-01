@@ -63,6 +63,13 @@ def classify_ticket(text, *, provider, explicit_provider, model, priority, adapt
             if candidate_provider == "local" and not candidate["installed"]:
                 logger.warning("Classification priority %d: local model not installed", position)
                 continue
+            if candidate_provider in ("openai", "gemini"):
+                from backend.llms.model_test_control import is_stopped, record_blocked_attempt
+                if is_stopped(choice["model_id"]):
+                    record_blocked_attempt(candidate_provider, candidate["model"])
+                    logger.warning("Classification priority %d: cloud model locally stopped for test",
+                                   position)
+                    continue
             api_key = _api_key(candidate_provider)
             if candidate_provider != "local" and not api_key:
                 logger.warning("Classification priority %d: %s not configured", position, candidate_provider)
@@ -78,6 +85,19 @@ def classify_ticket(text, *, provider, explicit_provider, model, priority, adapt
                 return Classification(prediction, requested_provider, candidate_provider, position > 1)
         raise ProviderUnavailable("None of the priority models could classify the ticket")
 
+    # Explicitly requested models never fall back; a locally blocked cloud
+    # selection behaves like any other unavailable provider.
+    if provider in ("openai", "gemini"):
+        from backend.llms.model_test_control import is_stopped, record_blocked_attempt
+        from backend.llms.local_catalog import selection_options
+        stopped_choice = next((entry for entry in selection_options()
+                               if entry["provider"] == provider
+                               and entry["model"] == (model or
+                                   (os.getenv("OPENAI_MODEL", DEFAULT_OPENAI_MODEL) if provider == "openai"
+                                    else os.getenv("GEMINI_MODEL", DEFAULT_MODEL)))), None)
+        if stopped_choice is not None and is_stopped(stopped_choice["id"]):
+            record_blocked_attempt(provider, stopped_choice["model"])
+            raise ProviderUnavailable("Cloud model is intentionally stopped locally for a fallback test")
     api_key = _api_key(provider)
     if provider != "local" and not api_key:
         if explicit_provider:

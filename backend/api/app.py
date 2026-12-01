@@ -89,7 +89,7 @@ def create_app(review_path=None, case_db_path=None, priority_path=None):
         origin = request.headers.get("Origin")
         if origin in origins:
             response.headers["Access-Control-Allow-Origin"] = origin
-            response.headers["Access-Control-Allow-Headers"] = "Content-Type"
+            response.headers["Access-Control-Allow-Headers"] = "Content-Type, X-Local-Runtime-Control"
             response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
             response.headers["Vary"] = "Origin"
         return response
@@ -142,6 +142,86 @@ def create_app(review_path=None, case_db_path=None, priority_path=None):
         from backend.llms.classification_selection import selected_options
         choices = selected_options(app.config["CLASSIFICATION_SELECTION_PATH"])
         response = jsonify(statuses(models=choices))
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.post("/local-runtime-control")
+    def local_runtime_control():
+        """Explicitly start/stop only this Mac's loopback local model runtime.
+
+        Never expose process control to remote clients, arbitrary web origins,
+        provider APIs, or request-supplied model paths or commands.
+        """
+        from urllib.parse import urlsplit
+
+        origin = request.headers.get("Origin", "")
+        host = urlsplit(origin).hostname
+        if (request.remote_addr not in ("127.0.0.1", "::1")
+                or origin not in origins
+                or host not in ("localhost", "127.0.0.1")
+                or request.headers.get("X-Local-Runtime-Control") != "explicit"):
+            return error("forbidden", "Local runtime control requires a trusted local UI", 403)
+        body = request.get_json(silent=True)
+        if (not isinstance(body, dict) or set(body) != {"action", "model_id"}
+                or body["action"] not in ("stop", "start")):
+            return error("invalid_action", "Supply a local model and start/stop action")
+        from backend.llms.classification_selection import selected_options
+        active = selected_options(app.config["CLASSIFICATION_SELECTION_PATH"])
+        selected = next((entry for entry in active
+                         if entry["id"] == body["model_id"] and entry["provider"] == "local"), None)
+        if selected is None:
+            return error("invalid_model", "Only the active local model can be controlled")
+        from backend.llms.local.config import configured_model
+        if selected["model"] != configured_model():
+            return error("invalid_model", "Selected model is not served by the local runtime", 409)
+        from backend.llms.local.control import RuntimeControlError, start, stop
+        try:
+            outcome = stop() if body["action"] == "stop" else start()
+        except RuntimeControlError as exc:
+            return error("runtime_control_failed", str(exc), 409)
+        response = jsonify({"model_id": selected["id"], **outcome})
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.post("/cloud-model-test-control")
+    def cloud_model_test_control():
+        """Block/resume a cloud model *in this local prototype*, not at its provider."""
+        from urllib.parse import urlsplit
+
+        origin = request.headers.get("Origin", "")
+        if (request.remote_addr not in ("127.0.0.1", "::1")
+                or origin not in origins
+                or urlsplit(origin).hostname not in ("localhost", "127.0.0.1")
+                or request.headers.get("X-Local-Runtime-Control") != "explicit"):
+            return error("forbidden", "Cloud test control requires the trusted local UI", 403)
+        body = request.get_json(silent=True)
+        if (not isinstance(body, dict) or set(body) != {"action", "model_id"}
+                or body["action"] not in ("stop", "start")
+                or not isinstance(body["model_id"], str)):
+            return error("invalid_action", "Supply a cloud model and start/stop action")
+        from backend.llms.classification_selection import selected_options
+        active_models = selected_options(app.config["CLASSIFICATION_SELECTION_PATH"])
+        selected = next((item for item in active_models
+                         if item["id"] == body["model_id"]
+                         and item["provider"] in ("openai", "gemini")), None)
+        if selected is None:
+            return error("invalid_model", "Only the selected cloud models can be blocked", 400)
+        if body["action"] == "stop":
+            order, active = selected_order(app.config["CLASSIFICATION_PRIORITY_PATH"],
+                                          app.config["CLASSIFICATION_SELECTION_PATH"])
+            if not active or not any(entry["model_id"] == selected["id"] for entry in order):
+                return error("priority_inactive", "Save an active fallback priority before stopping models", 409)
+        from backend.llms.model_test_control import set_stopped
+        blocked = set_stopped(selected["id"], body["action"] == "stop")
+        response = jsonify({
+            "model_id": selected["id"],
+            "state": "test_stopped" if blocked else "resumed",
+            "detail": ("Cloud requests blocked in Shoply for fallback testing; "
+                       "the cloud provider itself is still running"
+                       if blocked else "Cloud model enabled again in Shoply"),
+            "scope": "local_classification_only",
+            "provider_stopped": False,
+        })
         response.headers["Cache-Control"] = "no-store"
         return response
 

@@ -15,6 +15,7 @@ from urllib.request import Request, urlopen
 from backend.llms.local.config import configured_endpoint
 from backend.llms.local_catalog import selection_options
 from backend.llms.openai.config import openai_api_key
+from backend.llms.model_test_control import is_stopped
 
 
 def _metadata(url, headers=None):
@@ -49,7 +50,8 @@ def statuses(models=None):
     openai_key = openai_api_key()
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
     keys = {"openai": openai_key, "gemini": gemini_key}
-    local = _metadata(_local_url()) if _local_url() else None
+    local = (_metadata(_local_url()) if _local_url()
+             and any(item["provider"] == "local" for item in models) else None)
     local_ids = None
     if isinstance(local, dict) and isinstance(local.get("data"), list):
         local_ids = {
@@ -68,6 +70,9 @@ def statuses(models=None):
                 status = "connected"
             else:
                 status = "not_served"
+        elif is_stopped(item["id"]):
+            # Distinguish a user-imposed local block from true cloud connectivity.
+            status = "test_stopped"
         elif not keys[provider]:
             status = "not_configured"
         else:
