@@ -134,7 +134,7 @@ class ParallelObservationTests(unittest.TestCase):
         self.assertTrue(any(b.label == "2 Tickets gleichzeitig testen" and not b.disabled
                             for b in page.button))
 
-    def test_best_saved_measurement_is_only_full_success_and_resets_sidebar(self):
+    def test_best_saved_measurement_is_preserved_but_reset_restores_v3(self):
         from backend.ui.phase_load_dashboard import _saved_parallel_runs
         from streamlit.testing.v1 import AppTest
         from backend.tests.fixtures import active_selection
@@ -170,12 +170,16 @@ class ParallelObservationTests(unittest.TestCase):
                 default_timeout=30).run()
             self.assertFalse(page.exception)
             self.assertEqual(page.radio[0].value, 1)
+            selected_before = page.sidebar.selectbox[0].value
+            page.radio[0].set_value(2).run()
             next(b for b in page.sidebar.button if b.label == "Zurücksetzen").click().run()
             self.assertFalse(page.exception)
-            self.assertEqual(page.radio[0].value, 3)
-            self.assertEqual(page.sidebar.selectbox[0].value, "gemini:gemini-3.5-flash-lite")
+            # Best real-world load test remains stored, but must NEVER replace
+            # the saved V3 reference settings when resetting the simulation.
+            self.assertEqual(page.radio[0].value, 1)
+            self.assertEqual(page.sidebar.selectbox[0].value, selected_before)
             self.assertTrue(page.sidebar.info)
-            self.assertIn("Gespeicherten Bestwert geladen",
+            self.assertIn("Gespeicherte V3-Referenz geladen",
                           page.session_state["parallel-reset-notice"])
             _, after = _saved_parallel_runs()
             self.assertEqual(after["run_id"], "fast-three")

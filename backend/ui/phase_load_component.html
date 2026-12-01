@@ -32,6 +32,8 @@ button#reset{width:100%}
 .chart-nav{display:flex;align-items:center;gap:6px;flex:0 0 auto}
 .chart-nav .seg{flex:1;margin:0}
 .navbtn{margin:0;width:32px;height:30px;padding:0;font-size:16px;line-height:1;flex:0 0 32px}
+.navbtn.fullscreen-toggle{width:auto;flex:0 0 auto;padding:0 10px;font-size:12px;font-weight:600;white-space:nowrap}
+:root:fullscreen{width:100vw;height:100dvh;background:var(--bg)}
 .stage{flex:1;min-height:0;position:relative;overflow:hidden}
 .pane{position:absolute;inset:0;display:flex;flex-direction:column;visibility:hidden;pointer-events:none}
 .pane.active{visibility:visible;pointer-events:auto}
@@ -50,19 +52,21 @@ button#reset{width:100%}
     <label><input type="radio" name="chart" value="pc"><span>Parallelkoordinaten</span></label>
    </div>
    <button type="button" class="navbtn" id="nextChart" aria-label="Nächstes Diagramm">›</button>
+   <button type="button" class="navbtn fullscreen-toggle" id="fullscreenToggle"
+     aria-label="Diagramm im Vollbild anzeigen" aria-pressed="false" title="Vollbild (Esc zum Verlassen)">⛶ Vollbild</button>
   </div>
   <div class="stage">
    <div class="pane active" id="pane-emb">
     <div class="card">
      <h4>2D-PCA-Einbettung</h4>
-     <div class="sub">Modellprofile aus pro-Ticket-Referenzdaten. Energie ist nur bei lokalen LLMs eine Schätzung.</div>
+     <div class="sub">V3-Genauigkeit aus den Ergebnissen. Phase-3-Zeit bei vorhandenem passenden HTTP-Test gemessen, sonst geschätzt; lokale Energie geschätzt.</div>
      <div class="plot" id="emb"></div>
     </div>
    </div>
    <div class="pane" id="pane-pc">
     <div class="card">
      <h4>Parallelkoordinaten</h4>
-     <div class="sub">Eine Linie pro Modell und Phase. Mit der Maus über eine Linie fahren: alle anderen werden um 80 % abgeschwächt. Die Modellnamen links heben alle drei Phasen des jeweiligen Modells hervor. Fehlende Energiewerte für Cloud-Modelle bleiben als Lücke sichtbar.</div>
+     <div class="sub">Eine Linie pro Modell und Phase. Lokale LLMs überspringen die API-Kosten-Achse mit einer gestrichelten Verbindung zur Energie; Cloud-Energie bleibt unbekannt. Beim Überfahren einer Linie werden die anderen um 80 % abgeschwächt.</div>
      <div class="plot" id="pc"></div>
     </div>
    </div>
@@ -79,6 +83,8 @@ const LAB = {phase1:'Phase 1',phase2:'Phase 2',phase3:'Phase 3'}, SH = {phase1:'
 const COL = {phase1:'#c0504d',phase2:'#e0a030',phase3:'#2f7d4f'};
 const W = D.weights, REF_M = D.ref_max_tokens, REF_R = D.ref_retries, TOK = D.token_choices;
 const DEF = D.defaults;
+const EVIDENCE = D.evaluation_evidence || {verified:0,total:M.length,snapshot_disagreements:0};
+const HTTP = Array.isArray(D.http_measurements) ? D.http_measurements : [];
 const FONTFAM = '-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif';
 const THEMES = {
   light: {
@@ -111,7 +117,7 @@ function rememberChart(chosen){
   try{window.parent.sessionStorage.setItem(CHART_SESSION_KEY,chosen);}
   catch(e){try{window.sessionStorage.setItem(CHART_SESSION_KEY,chosen);}catch(_) {}}
 }
-const st = {cfg:{}, conc:D.controls.concurrency, qwen:D.controls.qwen_keep, watts:D.controls.energy_active_w, theme:'auto', chart:'emb'};
+const st = {cfg:{}, conc:D.controls.concurrency, watts:D.controls.energy_active_w, theme:'auto', chart:'emb'};
 
 function theme(){ return THEMES[st.theme] || THEMES.light; }
 function hostTheme(){
@@ -160,7 +166,6 @@ function readControls(){
   PH.forEach(ph=>{st.cfg[ph]={...DEF[ph]};});
   st.cfg.phase3={...D.controls.phase3};
   st.conc=D.controls.concurrency;
-  st.qwen=D.controls.qwen_keep;
   st.watts=D.controls.energy_active_w;
   applyTheme();
 }
@@ -169,21 +174,52 @@ function readControls(){
 const attempts = (p,R)=>{let s=0;for(let k=0;k<=R;k++)s+=Math.pow(p,k);return s;};
 function projectCfg(m, c, isP3){
   const p=m.p, T3=m.T_ref, A3=attempts(p,REF_R), F3=Math.pow(p,REF_R+1);
-  let T=c.temperature; if(isP3 && m.id==='qwen3' && st.qwen) T=T3;
+  // The shared Phase-3 slider is a temperature CHANGE from the real V3
+  // baseline for every model, never a model-specific fixed-temperature lock.
+  // Thus a reset (delta 0) preserves all eight stored measured outcomes,
+  // including models evaluated with different absolute temperatures.
+  const T=isP3 ? T3+(c.temperature-DEF.phase3.temperature) : c.temperature;
   const rT=(1+T)/(1+T3), rM=c.max_tokens/REF_M, rA=attempts(p,c.retries)/A3, F=Math.pow(p,c.retries+1);
   const err=Math.min(1,(1-m.acc3)*rT);
   let acc = F3<1 ? Math.min(1,Math.max(0,(1-err)*(1-F)/(1-F3))) : 0;
   const t1=m.base_t*rT*rM*rA, bb=(m.b==null?0:m.b);
-  const load=[1,2,3].map(k=>t1*Math.pow(k,bb));
-  // Local energy: estimated power in Watts × projected runtime at one request / 3600.
-  // No measurements of electrical power, and no inference of cloud data-centre energy.
+  // The original V3 batch mean is NOT the wall-clock time of an HTTP test.
+  // Calibrate the simulated TOTAL elapsed time from the nearest real HTTP run
+  // under the same inference settings. If today's phase-3 setting and exact
+  // concurrency match a saved run, show the measured wall time *exactly*.
+  // Other phases or unsupported concurrency levels remain ratio projections.
+  const trials=HTTP.filter(h=>h.model_id===m.id && h.wall_s>0 &&
+    Number.isFinite(h.wall_s) && h.max_tokens>0 && h.concurrency>=1);
+  const chosen=trials.length ? trials.slice().sort((a,b)=>
+    Math.abs(a.concurrency-st.conc)-Math.abs(b.concurrency-st.conc))[0] : null;
+  const attemptsRatio=chosen ? attempts(p,c.retries)/attempts(p,0) : 1;
+  const temperatureRatio=chosen ? (1+T)/(1+chosen.temperature) : 1;
+  const tokensRatio=chosen ? c.max_tokens/chosen.max_tokens : 1;
+  const sameSettings=chosen && Math.abs(chosen.temperature-T)<1e-10 &&
+    chosen.max_tokens===c.max_tokens && (p===0 || c.retries===0);
+  const exactMeasured=!!(isP3 && chosen && chosen.concurrency===st.conc && sameSettings);
+  // Concurrency curve is an estimate when c != the sampled level; never
+  // describe that interpolation/extrapolation as a measured run.
+  const factor=chosen ? Math.pow(st.conc/chosen.concurrency,bb)*
+    temperatureRatio*tokensRatio*attemptsRatio : 1;
+  const time=chosen ? chosen.wall_s*factor : t1*Math.pow(st.conc,bb);
+  const timeSource=exactMeasured?'http_wall_measured':
+    chosen?'http_anchored_projection':'batch_proxy_projection';
+  // Real HTTP failures (e.g. one of three parallel Qwen requests) are measured
+  // operational reliability, not misclassifications from the V3 label set.
+  // For all untested conditions, keep the explicitly projected failure rate.
+  const operationalFailure=exactMeasured ? chosen.errors/chosen.requests : F;
+  // Only local models have a projected energy metric. In this *assumption*,
+  // increasing temperature increases the estimated single-request runtime,
+  // so local Wh/Ticket rises monotonically; real wattage is not measured.
+  // There is no inference of cloud data-centre energy.
   // Multiple requests share hardware; energy is deliberately not scaled by the
   // concurrency latency proxy (there is no measured parallel power curve).
   const energyWh = m.location==='local' ? st.watts*t1/3600 : null;
   const perTicketApiUsd=m.base_c*rT*rM;
   return {T,max_tokens:c.max_tokens,retries:c.retries,rT,rM,rA,
-    accuracy:acc,failure:F,cost:perTicketApiUsd,energy_wh:energyWh,t1,load,
-    time:load[st.conc-1]};
+    accuracy:acc,failure:operationalFailure,cost:perTicketApiUsd,energy_wh:energyWh,t1,
+    time, timeSource, calibratedOn:chosen ? chosen.concurrency : null};
 }
 const norm=(v,high)=>{const lo=Math.min(...v),hi=Math.max(...v);if(hi===lo)return v.map(()=>1);return v.map(x=>(high?(x-lo):(hi-x))/(hi-lo));};
 function score(ph,m){
@@ -205,6 +241,43 @@ function score(ph,m){
 }
 function computeAll(){
   return M.map(m=>{const ph={};PH.forEach(k=>ph[k]=projectCfg(m,st.cfg[k],k==='phase3'));const sc=score(ph,m);return {m,ph,...sc};});
+}
+
+// Dataset evaluation and live HTTP trials have different denominators and clocks.
+function referenceMatched(m, k, p){
+  return k==='phase3' && p.retries===REF_R &&
+    Math.abs(p.rT-1)<1e-10 && Math.abs(p.rM-1)<1e-10 && Math.abs(p.rA-1)<1e-10;
+}
+function httpFor(m){
+  return HTTP.find(h=>h.model_id===m.id && h.concurrency===st.conc) || null;
+}
+function evidenceTooltip(r,k,p){
+  const m=r.m, matched=referenceMatched(m,k,p);
+  const measured=matched && m.evaluation_source==='csv_v3_verified';
+  const v3=`${m.correct}/${m.total} (${(100*m.acc3).toFixed(2)} %)`;
+  const accuracy=measured ?
+    `Simulationsergebnis: ${(100*p.accuracy).toFixed(2)} % (gemessene V3-Evaluation: ${v3})` :
+    `Simulationsergebnis: ${(100*p.accuracy).toFixed(2)} % (Schätzung; V3-Referenz: ${v3})`;
+  const status=p.timeSource==='http_wall_measured' ?
+    'gemessen: gespeicherter HTTP-Test mit dieser Temperatur und Tokenzahl (ohne Wiederholungen)' :
+    p.timeSource==='http_anchored_projection' ?
+      `Schätzung: auf HTTP-Test mit ${p.calibratedOn} gleichzeitigen Tickets kalibriert` :
+      'Schätzung: aus V3-Batchdurchschnitt abgeleitet, ohne vergleichbaren HTTP-Test';
+  const time=`Gesamtdauer für ${st.conc} Anfragen: ${p.time.toFixed(4)} s (${status})`;
+  const trial=httpFor(m);
+  const http=trial && p.timeSource==='http_wall_measured' ?
+    `<br>Realer Test: ${trial.succeeded}/${trial.requests} erfolgreich, `+
+    `${trial.errors}/${trial.requests} HTTP-Fehler, `+
+    `Ø ${trial.mean_latency_s.toFixed(3)} s pro einzelner HTTP-Anfrage` : '';
+  const energy=m.location==='local' ?
+    `<br>Energie: ${p.energy_wh.toFixed(5)} Wh/Ticket (angenommene Wattzahl, nicht gemessen)`:
+    '<br>Energie: nicht verfügbar (Cloud)';
+  // A local inference incurs no cloud API charge; this is not a numerical
+  // measurement or a projected $0 amount on the API-cost axis.
+  const apiCost=m.location==='local' ?
+    '<br>API-Kosten: nicht anwendbar (lokales LLM; keine API-Gebühren)' :
+    `<br>API-Kosten: $${p.cost.toFixed(6)}/Ticket (aus Referenztarif berechnet, kein Rechnungsbetrag)`;
+  return accuracy+`<br>${time}`+apiCost+energy+http;
 }
 
 function pca2(X){
@@ -230,16 +303,12 @@ function drawEmb(R){
     X.push([p.accuracy,Math.log10(p.time),Math.log10(p.cost+1e-7),p.failure,
       r.m.location==='local'?Math.log10(p.energy_wh+1e-9):neutralEnergy]);
     lab.push(r.m.label);ph.push(k);
-    details.push(`Zeit: ${p.time.toFixed(3)} s/Ticket (Projektion)`+
-      `<br>API-Kosten: $${p.cost.toFixed(6)}/Ticket`+
-      (r.m.location==='local'?
-      `<br>Energie: ${p.energy_wh.toFixed(5)} Wh/Ticket (Schätzung)`:
-      `<br>Energie: nicht verfügbar (Cloud)`));
+    details.push(evidenceTooltip(r,k,p));
   }));
   const {Y,vars}=pca2(X);
   return Plotly.react('emb',PH.map(k=>{const idx=ph.map((p,i)=>p===k?i:-1).filter(i=>i>=0);
     return {type:'scatter',mode:k==='phase3'?'markers+text':'markers',x:idx.map(i=>Y[i][0]),y:idx.map(i=>Y[i][1]),text:idx.map(i=>lab[i]),textposition:'top center',textfont:{size:9,color:t.axis},customdata:idx.map(i=>details[i]),
-      name:LAB[k],marker:{size:11,color:COL[k],line:{color:t.markerLine,width:1}},hovertemplate:'%{text} · '+LAB[k]+'<br>%{customdata}<extra>PCA-Einbettung (Projektion)</extra>'};}),
+      name:LAB[k],marker:{size:11,color:COL[k],line:{color:t.markerLine,width:1}},hovertemplate:'%{text} · '+LAB[k]+'<br>%{customdata}<extra>V3 / kalibrierte Simulation</extra>'};}),
     L({xaxis:ax(`Komponente 1 (${(100*vars[0]).toFixed(0)}% Varianz)`),yaxis:ax(`Komponente 2 (${(100*vars[1]).toFixed(0)}% Varianz)`),
       legend:{orientation:'h',y:-0.18,font:{family:FONTFAM,size:11,color:t.axis},bgcolor:'rgba(0,0,0,0)'},margin:{l:50,r:10,t:10,b:60}}),CFG);
 }
@@ -259,8 +328,8 @@ function setPCHover(gd, selected) {
   gd.querySelectorAll('canvas.gl-canvas-context, canvas.gl-canvas-focus').forEach(canvas=>{
     canvas.style.opacity=active?String(PC_OTHER_OPACITY):'1';
   });
-  const cloud=gd.querySelector('svg.cloud-no-energy-overlay');
-  if(cloud) cloud.style.opacity=active?String(PC_OTHER_OPACITY):'1';
+  const bridge=gd.querySelector('svg.cloud-no-energy-overlay');
+  if(bridge) bridge.style.opacity=active?String(PC_OTHER_OPACITY):'1';
   gd.querySelectorAll('path.pc-focus-path').forEach(path=>{
     path.style.display=active && ids.includes(Number(path.dataset.row))?'':'none';
   });
@@ -314,9 +383,9 @@ function updatePCHoverFromPointer(gd,event){
   setPCHover(gd,nearest);
 }
 
-// Cloud has no measurable local energy. Keep the null values in Plotly's
-// numerical energy dimension and bridge the missing point visually, without
-// assigning an invented Wh figure. Only local models have an energy value.
+// Cloud models have no local energy figure; local models have NO API cost.
+// Keep both missing values as null in Plotly, bridging the skipped axes with
+// dashed SVG lines rather than inventing zero or projected charges.
 function drawCloudPaths(rows){
   const gd=document.getElementById('pc');
   if(!gd?._fullLayout || !gd?._fullData?.[0]) return;
@@ -352,8 +421,9 @@ function drawCloudPaths(rows){
   const xFor=axis=>size.l+size.w*axis/(dims.length-1);
   function allowed(values){
     return dims.every((dim,i)=>{
-      // Missing energy must never exclude cloud rows from another axis brush.
-      if(i===5 || !dim.constraintrange) return true;
+      // Neither local API costs nor cloud energy exist as numeric samples.
+      // Preserve those models while brushing the other real-valued axes.
+      if(i===4 || i===5 || !dim.constraintrange) return true;
       const ranges=Array.isArray(dim.constraintrange[0])?
         dim.constraintrange:[dim.constraintrange];
       return ranges.some(r=>values[i]>=Math.min(...r) && values[i]<=Math.max(...r));
@@ -363,7 +433,13 @@ function drawCloudPaths(rows){
   function pathsForRow(values,local){
     const points=indices=>indices.map(j=>[xFor(j),yFor(j,values[j])]);
     const curve=a=>a.map((p,j)=>`${j?'L':'M'}${p[0].toFixed(2)} ${p[1].toFixed(2)}`).join(' ');
-    if(local) return [{d:curve(points([0,1,2,3,4,5,6,7])),dashed:false}];
+    if(local) return [
+      {d:curve(points([0,1,2,3])),dashed:false},
+      // Go straight from elapsed time to energy, crossing *over* the API-cost
+      // axis without assigning a zero, an estimated value, or a charge.
+      {d:curve(points([3,5])),dashed:true,bridgeKind:'api-cost'},
+      {d:curve(points([5,6,7])),dashed:false}
+    ];
     const [cost,failed]=points([4,6]);
     const centerX=xFor(5);
     const interpolate=x=>cost[1]+(failed[1]-cost[1])*(x-cost[0])/(failed[0]-cost[0]);
@@ -371,11 +447,11 @@ function drawCloudPaths(rows){
       {d:curve(points([0,1,2,3,4])),dashed:false},
       // Do not put an invented energy value in the missing cloud dimension.
       {d:`M${cost[0]} ${cost[1]} L${centerX-7} ${interpolate(centerX-7)} `+
-         `M${centerX+7} ${interpolate(centerX+7)} L${failed[0]} ${failed[1]}`,dashed:true},
+         `M${centerX+7} ${interpolate(centerX+7)} L${failed[0]} ${failed[1]}`,dashed:true,bridgeKind:'energy'},
       {d:curve(points([6,7])),dashed:false}
     ];
   }
-  function path(parent,d,color,dashed=false,focused=false,rowIndex=null){
+  function path(parent,d,color,dashed=false,focused=false,rowIndex=null,bridgeKind=null){
     const el=document.createElementNS(NS,'path');
     el.setAttribute('d',d);
     el.setAttribute('stroke',color);
@@ -384,6 +460,7 @@ function drawCloudPaths(rows){
     el.setAttribute('stroke-linejoin','round');
     el.setAttribute('stroke-linecap','round');
     if(dashed) el.setAttribute('stroke-dasharray','5 4');
+    if(bridgeKind) el.dataset.bridgeKind=bridgeKind;
     el.setAttribute('fill','none');
     if(focused){
       el.classList.add('pc-focus-path');
@@ -416,23 +493,33 @@ function drawCloudPaths(rows){
     if(!allowed(values)) return;
     const color=phaseColors[row.pj];
     const segments=pathsForRow(values,row.local);
-    if(!row.local) segments.forEach(s=>path(overlay,s.d,color,s.dashed));
+    // Draw both cloud-energy and local-API-cost gaps with continuous SVG
+    // bridges. Plotly's WebGL data still contains explicit nulls on those axes.
+    segments.forEach(s=>path(overlay,s.d,color,s.dashed,false,null,s.bridgeKind));
     gd.__pcHoverSegments.push({
       index:i,segments:segments.flatMap(s=>lineSegments(s.d))
     });
-    segments.forEach(s=>path(focus,s.d,color,s.dashed,true,i));
+    segments.forEach(s=>path(focus,s.d,color,s.dashed,true,i,s.bridgeKind));
   });
   if(gd.__pcHoverIndices &&
      !gd.__pcHoverIndices.some(index=>gd.__pcHoverSegments.some(item=>item.index===index)))
     gd.__pcHoverIndices=null;
   setPCHover(gd,gd.__pcHoverIndices);
   window.__cloudBridgeCount=rows.filter(r=>!r.local).length;
+  window.__localCostBridgeCount=rows.filter(r=>r.local).length;
 }
 
 function drawPC(R){
-  const rows=[];R.forEach((r,i)=>PH.forEach((k,j)=>rows.push({mi:i,pj:j+1,acc:100*r.ph[k].accuracy,lt:Math.log10(r.ph[k].time),
-    cost:r.ph[k].cost*1e6,energy:r.ph[k].energy_wh,local:r.m.location==='local',
-    fail:100*r.ph[k].failure,s:r.s[k]})));
+  // Two directly comparable percentage axes: actual measured V3 benchmark
+  // versus the simulated classification accuracy. Under the original V3
+  // settings, Phase 3 overlaps the real measured result by construction.
+  // Do NOT substitute the relative 0..1 weighted phase-ranking score for a
+  // classification result: 0.80 from that index is NOT 80% accuracy.
+  const rows=[];R.forEach((r,i)=>PH.forEach((k,j)=>rows.push({mi:i,pj:j+1,
+    acc:100*r.m.acc3,lt:Math.log10(r.ph[k].time),
+    cost:r.m.location==='local'?null:r.ph[k].cost*1e6,
+    energy:r.ph[k].energy_wh,local:r.m.location==='local',
+    fail:100*r.ph[k].failure,s:100*r.ph[k].accuracy})));
   const tv=[-2,-1.5,-1,-0.5,0,0.5], f=dimFonts();
   const gd=document.getElementById('pc');
   gd.__cloudRows=rows;
@@ -441,12 +528,12 @@ function drawPC(R){
     labelfont:f.labelfont, tickfont:f.tickfont, rangefont:f.rangefont,
     dimensions:[{label:'Modell',values:rows.map(r=>r.mi),tickvals:M.map((_,i)=>i),ticktext:M.map(m=>m.label),...f},
       {label:'Phase',values:rows.map(r=>r.pj),tickvals:[1,2,3],ticktext:['P1','P2','P3'],...f},
-      {label:'Genauigkeit %',values:rows.map(r=>r.acc),...f},
-      {label:`Sek./Ticket · ${st.conc} Anfr. (log)`,values:rows.map(r=>r.lt),tickvals:tv,ticktext:tv.map(e=>(+Math.pow(10,e).toPrecision(2)).toString()),...f},
-      {label:'Kosten der API-Aufrufe (µ$/Ticket)',values:rows.map(r=>r.cost),...f},
+      {label:'Echte V3-Genauigkeit %',values:rows.map(r=>r.acc),...f},
+      {label:`Gesamtdauer ${st.conc} Anfr. · s (log)`,values:rows.map(r=>r.lt),tickvals:tv,ticktext:tv.map(e=>(+Math.pow(10,e).toPrecision(2)).toString()),...f},
+      {label:'API-Kosten (µ$/Ticket)',values:rows.map(r=>r.cost),...f},
       {label:'Energie (Wh/Ticket, lokal)',values:rows.map(r=>r.energy),...f},
-      {label:'Fehlerrate %',values:rows.map(r=>r.fail),...f},
-      {label:'Bewertung',values:rows.map(r=>r.s),range:[0,1],...f}]}],
+      {label:'HTTP-Fehler % (Messwert/Schätzung)',values:rows.map(r=>r.fail),...f},
+      {label:'Simulationsergebnis %',values:rows.map(r=>r.s),range:[0,100],...f}]}],
     L({margin:{l:110,r:40,t:40,b:20}}),CFG)
     .then(()=>{
       if(!gd.__cloudOverlayBound){
@@ -485,6 +572,38 @@ function stepChart(dir){
   const el=document.querySelector('input[name=chart][value="'+next+'"]');
   if(el){ el.checked=true; applyChart(); }
 }
+
+// Fullscreen is restricted to this diagram iframe, so the native sidebar and
+// Streamlit navigation return unchanged when the user exits with Esc.
+// The button works for the currently selected PCA or Parallelkoordinaten plot.
+const fullscreenToggle=document.getElementById('fullscreenToggle');
+function syncFullscreenToggle(){
+  const active=document.fullscreenElement===document.documentElement;
+  fullscreenToggle.textContent=active?'⤢ Vollbild verlassen':'⛶ Vollbild';
+  fullscreenToggle.setAttribute('aria-pressed',String(active));
+  fullscreenToggle.setAttribute('aria-label',active?'Vollbild verlassen':'Diagramm im Vollbild anzeigen');
+  fullscreenToggle.title=active?'Normalansicht (Esc)':'Vollbild (Esc zum Verlassen)';
+  requestAnimationFrame(resizeCharts);
+}
+async function toggleFullscreen(){
+  try{
+    if(document.fullscreenElement===document.documentElement){
+      await document.exitFullscreen();
+    }else{
+      if(!document.fullscreenEnabled || !document.documentElement.requestFullscreen){
+        throw new Error('Vollbild wird in diesem Browser nicht unterstützt');
+      }
+      await document.documentElement.requestFullscreen();
+    }
+    window.__fullscreenError=null;
+  }catch(error){
+    window.__fullscreenError=String(error?.message||error);
+    fullscreenToggle.title=window.__fullscreenError;
+  }
+  syncFullscreenToggle();
+}
+document.addEventListener('fullscreenchange',syncFullscreenToggle);
+fullscreenToggle.addEventListener('click',toggleFullscreen);
 
 function recordPaper(){
   const paper={theme:st.theme};

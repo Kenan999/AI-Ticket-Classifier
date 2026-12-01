@@ -51,3 +51,12 @@ This records configuration declarations; it does not train a model or verify an
 adapter was loaded. Restart services after changing configuration.
 
 Die lokale Phasenprojektion kennt zusätzlich `energy_wh`: nur für lokale Modelle, geschätzt als (angenommene Watt × prognostizierte Sekunden/Ticket bei einer Anfrage) / 3.600. Cloud-Modelle geben `None` zurück. Die Leistung wird nicht gemessen; bei mehreren gleichzeitigen Anfragen fehlt eine Verbrauchsmessung.
+
+In der LLM-Configuration-Simulation bedeutet Phase-3-Temperatur **Änderung zur jeweiligen
+V3-Referenztemperatur** (0 = gespeicherter V3-Messzustand, alle acht Modelle). Ein
+Qwen-spezifischer Sperrschalter wird nicht verwendet. „Zurücksetzen“ lädt die
+V3-Standardregler (einschließlich einer gleichzeitigen Anfrage), nicht den besten
+Paralleltest; gespeicherte Echtläufe bleiben unverändert. Die geschätzte lokale
+Energie steigt im Projektionsmodell mit höherer Temperatur über die angenommene
+Laufzeit – das ist **keine empirisch bestätigte Leistungskennlinie**. Für
+Cloud-Modelle wird weiterhin keine Energie behauptet.

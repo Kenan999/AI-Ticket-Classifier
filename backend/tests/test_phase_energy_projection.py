@@ -35,6 +35,41 @@ class PhaseEnergyProjectionTests(unittest.TestCase):
                 else:
                     self.assertIsNone(row["energy_wh"])
 
+    def test_v3_reset_is_exact_for_all_eight_models_without_qwen_lock(self):
+        base = load_baselines()
+        rows = {r["model_id"]: r for r in project_all(base["defaults"], 1)
+                if r["phase_key"] == "phase3"}
+        self.assertEqual(len(rows), 8)
+        for model in base["models"]:
+            with self.subTest(model=model["id"]):
+                actual = rows[model["id"]]
+                self.assertAlmostEqual(actual["accuracy"], model["acc3"], places=10)
+                self.assertAlmostEqual(actual["time"], model["base_t"], places=10)
+                self.assertEqual(actual["tag"], "gemessen")
+        # Recorded Qwen V3 temperature is baseline metadata, not a frozen
+        # exception or a checkbox overriding the user temperature slider.
+        self.assertAlmostEqual(rows["qwen3"]["temperature"], .45)
+
+    def test_temperature_increases_energy_only_for_local_models(self):
+        base = load_baselines()
+        before = {r["model_id"]: r for r in project_all(base["defaults"], 1)
+                  if r["phase_key"] == "phase3"}
+        hotter = {k: dict(v) for k, v in base["defaults"].items()}
+        hotter["phase3"]["temperature"] = 1.0
+        after = {r["model_id"]: r for r in project_all(hotter, 1)
+                 if r["phase_key"] == "phase3"}
+        for model in base["models"]:
+            key = model["id"]
+            with self.subTest(model=key):
+                self.assertAlmostEqual(after[key]["temperature"], before[key]["temperature"] + 1)
+                if model["location"] == "local":
+                    self.assertGreater(after[key]["energy_wh"], before[key]["energy_wh"])
+                else:
+                    self.assertIsNone(before[key]["energy_wh"])
+                    self.assertIsNone(after[key]["energy_wh"])
+        self.assertAlmostEqual(after["qwen3"]["temperature"], 1.45)
+        self.assertGreater(after["qwen3"]["energy_wh"], before["qwen3"]["energy_wh"])
+
     def test_power_assumption_and_concurrency_do_not_fake_measurements(self):
         base = load_baselines()
         single = {r["model_id"]: r for r in project_all(base["defaults"], 1, energy_active_w=30)
@@ -61,12 +96,47 @@ class PhaseEnergyProjectionTests(unittest.TestCase):
         self.assertIn("function updatePCHoverFromPointer(gd,event)", html)
         self.assertIn("function lineSegments(d)", html)
         self.assertIn("canvas.gl-canvas-context, canvas.gl-canvas-focus", html)
-        self.assertIn("cloud.style.opacity=active?", html)
-        self.assertIn("path(focus,s.d,color,s.dashed,true,i)", html)
+        self.assertIn("bridge.style.opacity=active?", html)
+        self.assertIn("path(focus,s.d,color,s.dashed,true,i,s.bridgeKind)", html)
         self.assertIn("gd.addEventListener('pointermove'", html)
         self.assertIn("gd.addEventListener('pointerleave'", html)
         self.assertIn("const ticks=gd.querySelector('.axis')", html)
         self.assertIn("if(event.buttons) return", html)
+
+    def test_both_charts_have_a_reversible_browser_fullscreen_button(self):
+        from backend.ui.phase_load_dashboard import component_html
+
+        html = component_html("light")
+        self.assertEqual(html.count('type="radio" name="chart"'), 2)
+        self.assertEqual(html.count('id="fullscreenToggle"'), 1)
+        self.assertIn('aria-label="Diagramm im Vollbild anzeigen"', html)
+        self.assertIn('document.documentElement.requestFullscreen()', html)
+        self.assertIn('document.exitFullscreen()', html)
+        self.assertIn("document.addEventListener('fullscreenchange',syncFullscreenToggle)", html)
+        self.assertIn("fullscreenToggle.setAttribute('aria-pressed',String(active))", html)
+        self.assertIn('requestAnimationFrame(resizeCharts)', html)
+        self.assertIn(':root:fullscreen', html)
+        self.assertIn("if(v!=='pc') setPCHover(", html)
+
+    def test_parallel_coordinates_skip_local_api_cost_with_dashed_bridge(self):
+        from backend.ui.phase_load_dashboard import component_html
+        html = component_html("light")
+        # Never assign the synthetic zero cost to a local chart dimension.
+        self.assertIn("cost:r.m.location==='local'?null:r.ph[k].cost*1e6", html)
+        self.assertIn("{label:'API-Kosten (µ$/Ticket)'", html)
+        self.assertNotIn("{label:'API-Kosten geschätzt", html)
+        # For local models: elapsed time (axis 3) -> energy (axis 5).
+        self.assertIn("{d:curve(points([3,5])),dashed:true,bridgeKind:'api-cost'}", html)
+        self.assertIn("{d:curve(points([0,1,2,3])),dashed:false}", html)
+        self.assertIn("{d:curve(points([5,6,7])),dashed:false}", html)
+        # Cloud models still have an explicitly absent energy dimension.
+        self.assertIn("bridgeKind:'energy'", html)
+        self.assertIn("path(overlay,s.d,color,s.dashed,false,null,s.bridgeKind)", html)
+        self.assertIn("segments.forEach(s=>path(focus,s.d,color,s.dashed,true,i,s.bridgeKind))", html)
+        self.assertIn("i===4 || i===5 || !dim.constraintrange", html)
+        # Local tooltips show no fake price or cost estimate.
+        self.assertIn("'\x3cbr>API-Kosten: nicht anwendbar (lokales LLM; keine API-Gebühren)'", html)
+        self.assertEqual(html.count('type="radio" name="chart"'), 2)
 
     def test_no_ticket_count_control_and_concurrency_is_one_two_three(self):
         from streamlit.testing.v1 import AppTest
