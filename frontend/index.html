@@ -80,7 +80,7 @@
           <div class="staff-priority-heading">
             <span class="staff-priority-eyebrow">Classification only</span>
             <h3 id="classification-priority-heading">LLM priority &amp; fallback</h3>
-            <p class="staff-settings-note">Only connected models appear here. Drag left or right to set priority: the leftmost is primary, then each model to its right is the next fallback.</p>
+            <p class="staff-settings-note">Drag left or right to set the saved fallback order. A disconnected primary remains in the list so its real outage can trigger the next model. Save the order before testing.</p>
           </div>
           <ol id="classification-priority-list" class="staff-priority-list" aria-label="Classification model priority"></ol>
           <div class="staff-priority-footer">
@@ -91,7 +91,7 @@
           <section class="staff-api-status" aria-labelledby="staff-api-heading">
             <div class="staff-api-heading">
               <div><h3 id="staff-api-heading">Model connectivity</h3>
-                <p class="staff-settings-note">All registered models · metadata check, not a test inference</p></div>
+                <p class="staff-settings-note">Stop/Start works for each selected model. Local Stop shuts down the Mac runtime; cloud Stop blocks classification calls only in Shoply. The saved fallback order stays unchanged.</p></div>
               <button type="button" id="staff-api-refresh" class="staff-api-refresh" aria-label="Refresh model connection status" title="Refresh model connection status"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.2 5.5"/><path d="M20 4v7h-7"/></svg></button>
             </div>
             <p id="staff-api-status-summary" class="staff-api-summary" role="status">Checking model connections…</p>
@@ -112,8 +112,8 @@
     </div>
   </main>
 
-  <script src="runtime-config.js?v=team-evaluation"></script>
+  <script src="runtime-config.js?v=main-observation-fallback-20261201"></script>
   <script src="app.js?v=staff-nav-20261126"></script>
-<script src="settings/model-settings.js?v=staff-nav-20261126"></script>
+<script src="settings/model-settings.js?v=all-model-test-control-20261201"></script>
 </body>
 </html>

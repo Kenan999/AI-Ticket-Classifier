@@ -156,6 +156,162 @@ class ObservationIntegrationTests(unittest.TestCase):
         self.assertIsNone(metadata["ticket_id"])
         self.assertEqual(metadata["application_status"], 502)
 
+    def test_stopped_local_model_falls_back_and_observation_shows_loop(self):
+        """A transport-level local outage is logged before GPT-4.1 succeeds."""
+        from urllib.error import URLError
+
+        from backend.llms.classification_priority import save_order
+        from backend.llms.local_catalog import selection_options
+        from backend.ui import observation as dashboard
+
+        order = [
+            {"provider": "local", "model_id": "local:qwen3"},
+            {"provider": "openai", "model_id": "openai:gpt-4.1"},
+            {"provider": "gemini", "model_id": "gemini"},
+        ]
+        save_order(self.client.application.config["CLASSIFICATION_PRIORITY_PATH"], order)
+        original_options = selection_options()
+
+        def connected_local():
+            return [{**item, "installed": True} if item["id"] == "local:qwen3"
+                    else dict(item) for item in original_options]
+
+        # Simulate what would happen if the user actually stopped the local
+        # runtime: the ordinary HTTP transport fails, with no special
+        # fallback flag or bypass in the model adapter.
+        with patch("backend.services.classification.local_catalog.selection_options",
+                   side_effect=connected_local), patch(
+                   "backend.llms.local.urlopen",
+                   side_effect=URLError("local runtime unavailable")) as local, patch(
+                   "backend.llms.openai.urlopen",
+                   return_value=Response("openai")) as openai:
+            response = self.client.post("/classify", json={"text": "Where is my order?"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json["fallback_used"])
+        self.assertEqual(response.json["requested_provider"], "local")
+        self.assertEqual(response.json["provider"], "openai")
+        local.assert_called_once()
+        openai.assert_called_once()
+
+        rows = self.rows()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual([row["provider"] for row in rows], ["local", "openai"])
+        self.assertEqual(len({row["run_id"] for row in rows}), 1)
+        self.assertIsNotNone(rows[0]["error_json"])
+        self.assertIsNone(rows[1]["error_json"])
+        self.assertEqual(dashboard.group_kind(rows), "loop")
+        self.assertEqual(dashboard._group_status(rows), "success")
+        self.assertIn("loop-animated", dashboard.loop_marker(rows))
+
+        summary = dashboard.fallback_summary(rows)
+        self.assertIsNotNone(summary)
+        self.assertIn("Qwen3", summary["from"])
+        self.assertIn("gpt-4.1", summary["to"])
+        self.assertEqual(summary["failed_requests"], 1)
+        self.assertEqual(summary["application_status"], 200)
+
+        for row in rows:
+            metadata = json.loads(row["request_json"])["_observation"]
+            self.assertTrue(metadata["fallback_used"])
+            self.assertEqual(metadata["ticket_id"], response.json["ticket_id"])
+            self.assertEqual(metadata["fallback_event"]["type"],
+                             "automatic_model_fallback")
+            self.assertEqual(metadata["fallback_event"]["from_provider"], "local")
+            self.assertEqual(metadata["fallback_event"]["to_provider"], "openai")
+
+        from streamlit.testing.v1 import AppTest
+        page = AppTest.from_file(
+            str(Path(__file__).resolve().parents[2] / "backend/ui/observation.py"),
+            default_timeout=25,
+        ).run()
+        self.assertFalse(page.exception)
+        labels = [item.label for item in page.expander]
+        self.assertTrue(any("loop-animated-fallback" in label for label in labels), labels)
+        self.assertFalse(any(" Fallback" in label or ":red[:material/error:]" in label
+                             for label in labels), labels)
+        detail_button = next(button for button in page.button
+                             if button.label == "2 Anfragen anzeigen")
+        detail_button.click().run()
+        self.assertFalse(page.exception)
+        labels = [item.label for item in page.expander]
+        self.assertTrue(any("local" in label and "Fehlgeschlagen" in label
+                            for label in labels), labels)
+        self.assertTrue(any("openai" in label and "Erfolgreich" in label
+                            for label in labels), labels)
+
+    def test_cloud_test_stop_records_pre_network_block_and_real_fallback(self):
+        """Shoply cloud Stop never calls Google but does call the next provider."""
+        from backend.llms.classification_priority import save_order
+        from backend.llms import model_test_control
+        from backend.ui import observation as dashboard
+        from streamlit.testing.v1 import AppTest
+
+        state_file = self.directory / "cloud-test-stops.json"
+        with patch.object(model_test_control, "STATE_PATH", state_file):
+            order = [
+                {"provider": "gemini", "model_id": "gemini"},
+                {"provider": "openai", "model_id": "openai:gpt-4.1"},
+                {"provider": "local", "model_id": "local:qwen3"},
+            ]
+            save_order(self.client.application.config["CLASSIFICATION_PRIORITY_PATH"], order)
+            header = {"Origin": "http://127.0.0.1:8015",
+                      "X-Local-Runtime-Control": "explicit"}
+            stopped = self.client.post("/cloud-model-test-control",
+                                       json={"action": "stop", "model_id": "gemini"},
+                                       headers=header)
+            self.assertEqual(stopped.status_code, 200)
+            self.assertEqual(stopped.json["state"], "test_stopped")
+            self.assertFalse(stopped.json["provider_stopped"])
+            self.assertEqual(stopped.json["scope"], "local_classification_only")
+
+            with patch("backend.llms.gemini.urlopen") as gemini, patch(
+                    "backend.llms.openai.urlopen",
+                    return_value=Response("openai")) as openai:
+                result = self.client.post("/classify", json={"text": "Where is my order?"})
+            self.assertEqual(result.status_code, 200)
+            self.assertTrue(result.json["fallback_used"])
+            self.assertEqual(result.json["requested_provider"], "gemini")
+            self.assertEqual(result.json["provider"], "openai")
+            gemini.assert_not_called()
+            openai.assert_called_once()
+
+            rows = self.rows()
+            self.assertEqual([row["provider"] for row in rows], ["gemini", "openai"])
+            self.assertEqual(len({row["run_id"] for row in rows}), 1)
+            self.assertIsNotNone(rows[0]["error_json"])
+            self.assertIsNone(rows[1]["error_json"])
+            metadata = json.loads(rows[0]["request_json"])["_observation"]
+            self.assertTrue(metadata["test_blocked"])
+            self.assertFalse(metadata["network_attempted"])
+            self.assertTrue(metadata["fallback_used"])
+            self.assertEqual(json.loads(rows[0]["error_json"])["type"], "ModelStoppedForTest")
+            summary = dashboard.fallback_summary(rows)
+            self.assertEqual(summary["blocked_requests"], 1)
+            self.assertEqual(summary["failed_requests"], 0)
+            self.assertEqual(dashboard.group_kind(rows), "loop")
+            self.assertEqual(dashboard._group_status(rows), "success")
+
+            page = AppTest.from_file(str(
+                Path(__file__).resolve().parents[2] / "backend/ui/observation.py"),
+                default_timeout=25).run()
+            self.assertFalse(page.exception)
+            labels = [x.label for x in page.expander]
+            self.assertTrue(any("loop-animated-fallback" in x for x in labels), labels)
+            self.assertFalse(any(" Fallback" in x or ":red[:material/error:]" in x
+                                 for x in labels), labels)
+            next(b for b in page.button if b.label == "2 Anfragen anzeigen").click().run()
+            labels = [x.label for x in page.expander]
+            self.assertTrue(any("Gesperrt (Test; kein API-Aufruf)" in x for x in labels), labels)
+            self.assertTrue(any("openai" in x and "Erfolgreich" in x for x in labels), labels)
+
+            resumed = self.client.post("/cloud-model-test-control",
+                                       json={"action": "start", "model_id": "gemini"},
+                                       headers=header)
+            self.assertEqual(resumed.status_code, 200)
+            self.assertFalse(model_test_control.is_stopped("gemini"))
+            self.assertEqual(resumed.json["state"], "resumed")
+
     def test_recording_disabled_or_filtered_does_not_write(self):
         for enabled, sources in ((False, ["application"]), (True, ["evaluation"])):
             self.config["recording"].update(enabled=enabled, sources=sources)

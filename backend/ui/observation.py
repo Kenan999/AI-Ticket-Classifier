@@ -125,9 +125,13 @@ def evaluation_result_summary():
 
 
 def group_kind(rows):
-    """Distinguish conversations, evaluation loops and single-request retries."""
+    """Distinguish conversations, evaluation loops, and recovered fallbacks."""
     if rows and all(row.get("source") == "chat" for row in rows):
         return "conversation"
+    # An application fallback is a sequence of model calls, even when its
+    # original classification request was marked run_kind=single.
+    if fallback_summary(rows) is not None:
+        return "loop"
     metadata = []
     for row in rows:
         try:
@@ -156,12 +160,30 @@ def loop_marker(rows):
                 '<circle cx="17" cy="12" r="1.15" fill="#9aa9e8"/>')
         alt = "conversation-static"
     elif kind == "loop":
-        path = '<path d="M7 7h10v3l4-4-4-4v3H5v6h2zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2z" fill="#8b95a5"/>'
-        alt = "loop-animated"
+        arrow = '<path d="M7 7h10v3l4-4-4-4v3H5v6h2zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2z" fill="#8b95a5"/>'
+        if fallback_summary(rows) is not None:
+            # Put the warning immediately beside the loop *inside one icon*.
+            # Separate Markdown tokens used to wrap the word "Fallback" in
+            # the table's narrow grid column, breaking the Safari layout.
+            path = (
+                '<g>' + arrow +
+                '<animateTransform attributeName="transform" type="rotate" '
+                'from="0 12 12" to="360 12 12" dur="2.8s" repeatCount="indefinite"/>'
+                '</g>'
+                '<circle cx="34" cy="10" r="9" fill="#ef4444"/>'
+                '<text x="34" y="14.5" font-family="Arial,sans-serif" font-size="14" '
+                'font-weight="bold" text-anchor="middle" fill="#fff">!</text>'
+            )
+            alt = "loop-animated-fallback"
+        else:
+            path = arrow
+            alt = "loop-animated"
     else:
         path = ""
         alt = "loop-slot"
-    svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">{path}</svg>'
+    width = 45 if alt == "loop-animated-fallback" else 24
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" '
+           f'height="24" viewBox="0 0 {width} 24">{path}</svg>')
     return f"![{alt}](data:image/svg+xml;base64,{base64.b64encode(svg.encode()).decode()})"
 
 
@@ -268,6 +290,62 @@ def _evaluation_run_states(groups):
         return {}
 
 
+def fallback_summary(rows):
+    """Show an observed automatic model switch; never infer one from errors alone.
+
+    Application metadata is added after /classify finishes. Older recorded
+    fallback_used traces stay readable without the newer structured event.
+    """
+    if not rows or any(row.get("source") != "application" for row in rows):
+        return None
+    ordered = sorted(rows, key=lambda row: (row.get("created_at") or "", row.get("id") or ""))
+    for row in ordered:
+        try:
+            metadata = json.loads(row.get("request_json") or "{}").get("_observation", {})
+        except (ValueError, TypeError, AttributeError):
+            continue
+        if not isinstance(metadata, dict) or metadata.get("fallback_used") is not True:
+            continue
+        event = metadata.get("fallback_event")
+        event = event if isinstance(event, dict) else {}
+        result = metadata.get("classification_result")
+        result = result if isinstance(result, dict) else {}
+        original = event.get("from_provider") or result.get("requested_provider")
+        selected = event.get("to_provider") or result.get("provider")
+        if original not in {"local", "openai", "gemini"} or selected not in {"local", "openai", "gemini"}:
+            continue
+        first_model = next((item.get("model") for item in ordered
+                            if item.get("provider") == original), None)
+        final_model = next((item.get("model") for item in reversed(ordered)
+                            if item.get("provider") == selected and item.get("error_json") is None), None)
+        if not final_model:
+            version = event.get("to_model_version") or result.get("model_version")
+            if isinstance(version, str) and version.startswith(selected + ":"):
+                final_model = version.split(":", 1)[1]
+        labels = {"openai": "OpenAI", "gemini": "Gemini", "local": "Local"}
+        from_label = display_model(original, first_model) if first_model else labels[original]
+        to_label = display_model(selected, final_model) if final_model else labels[selected]
+        blocked = 0
+        failures = 0
+        for item in ordered:
+            if item.get("error_json") is None:
+                continue
+            try:
+                meta = json.loads(item.get("request_json") or "{}").get("_observation", {})
+            except (TypeError, ValueError, AttributeError):
+                meta = {}
+            if isinstance(meta, dict) and meta.get("test_blocked") is True:
+                blocked += 1
+            else:
+                failures += 1
+        return {
+            "from": from_label, "to": to_label,
+            "failed_requests": failures, "blocked_requests": blocked,
+            "application_status": metadata.get("application_status"),
+        }
+    return None
+
+
 def _group_status(rows, final_status=None):
     if final_status == "completed":
         return "success"
@@ -275,6 +353,12 @@ def _group_status(rows, final_status=None):
         return "error"
     if final_status in ("queued", "running", "stopping"):
         return "pending"
+    # A recovered provider failure is red on its own request, but the parent
+    # classification is successful after a confirmed fallback.
+    fallback = fallback_summary(rows)
+    if (fallback and fallback["application_status"] == 200
+            and any(row.get("completed_at") and row.get("error_json") is None for row in rows)):
+        return "success"
     if any(row["error_json"] is not None for row in rows):
         return "error"
     if any(not row["completed_at"] for row in rows):
@@ -608,7 +692,7 @@ def select_observation_page():
 
 def render():
     st.set_page_config(page_title="Observation", page_icon="🔎", layout="wide", initial_sidebar_state="collapsed")
-    st.html("""<style>
+    st.markdown("""<style>
     .stMainBlockContainer {padding-bottom: 1rem;}
     [data-testid="stExpander"] summary [data-testid="stMarkdownContainer"]
     [data-testid="stIconMaterial"] {
@@ -628,9 +712,13 @@ def render():
     }
     [data-testid="stExpander"] summary img[alt="conversation-static"],
     [data-testid="stExpander"] summary img[alt="loop-slot"],
-    [data-testid="stExpander"] summary img[alt="loop-animated"] {
+    [data-testid="stExpander"] summary img[alt="loop-animated"],
+    [data-testid="stExpander"] summary img[alt="loop-animated-fallback"] {
         min-width: 24px; max-width: 24px; width: 24px; height: 24px;
         display: inline-block;
+    }
+    [data-testid="stExpander"] summary img[alt="loop-animated-fallback"] {
+        width: 45px; min-width: 45px; max-width: 45px;
     }
     @keyframes observation-loop-turn {
         from { transform: rotate(0deg); }
@@ -718,7 +806,7 @@ def render():
     .st-key-observation-toolbar [data-testid="stHorizontalBlock"] {
         align-items: center;
     }
-    </style>""")
+    </style>""", unsafe_allow_html=True)
     with st.container(key="observation-toolbar"):
         title_column, source_group, provider_group, refresh_column, test_column, view_column = st.columns([2.5, 1.8, 3.1, 1.3, 0.8, 3.5], vertical_alignment="center", gap="small")
     source_column = source_group
@@ -799,8 +887,27 @@ def render():
     run_states = _evaluation_run_states(groups)
     rows = [row for group in groups.values() for row in group]
     pending = sum(not r["completed_at"] for r in rows)
-    failed = sum(r["error_json"] is not None for r in rows)
-    st.caption(f"{available_runs} Läufe insgesamt · Seite {page}/{page_count} · {len(rows)} Anfragen auf dieser Seite · {pending} ausstehend · {failed} Fehler")
+    # A recovered classification may contain a failed attempt while the
+    # overall customer request succeeded. Preserve the count, but don't
+    # label the entire completed run as a failure.
+    # Ticket-based UI group keys differ from transport run IDs.
+    # Count recovered attempts by their unique observation request IDs.
+    recovered_request_ids = {
+        row["id"] for requests in groups.values()
+        if fallback_summary(requests) is not None and _group_status(requests) == "success"
+        for row in requests
+    }
+    failed = sum(r["error_json"] is not None and r["id"] not in recovered_request_ids
+                 for r in rows)
+    recovered = sum(r["error_json"] is not None and r["id"] in recovered_request_ids
+                    for r in rows)
+    summary_text = (f"{available_runs} Läufe insgesamt · Seite {page}/{page_count} · "
+                    f"{len(rows)} Anfragen auf dieser Seite · {pending} ausstehend")
+    if failed:
+        summary_text += f" · {failed} fehlgeschlagene Anfragen"
+    # Recovered errors are still shown in their detailed requests; showing
+    # them as a generic failed-run banner would mislead the operator.
+    st.caption(summary_text)
     st.html('<div class="obs-column-header"><div><span></span><span>Zeitstempel</span><span></span><span>Dauer</span><span></span><span>Modellname</span><span>Kosten</span></div></div>')
     for run_id, requests in groups.items():
         try:
@@ -811,6 +918,9 @@ def render():
         # only numbered requests within each run go oldest -> newest.
         requests = sorted(requests, key=lambda row: (row["created_at"], row["id"]))
         final_status = run_states.get(run_id)
+        fallback = fallback_summary(requests)
+        # A confirmed fallback is encoded as the loop icon + red !, with no
+        # extra text that can overflow the narrow icon column in Safari.
         label = (f"{status_icon(requests, final_status)} `{timestamp}` " + loop_marker(requests)
                  + f" `{run_duration(requests)}` " + provider_logos_markdown(requests)
                  + f" `{run_cost(requests)}`")
@@ -846,7 +956,16 @@ def render():
                 _, content = st.columns([1, 30])
                 with content:
                     for number, row in enumerate(visible_requests, first_request + 1):
-                        with status_expander(f"{status_icon([row])} {number}. {row['provider']} · {display_model(row['provider'], row['model'])}\u2003\u2003{run_duration([row])}\u2003\u2003{run_cost([row])}", [row], row["id"] + "-request"):
+                        try:
+                            details = json.loads(row.get("request_json") or "{}").get("_observation", {})
+                        except (TypeError, ValueError, AttributeError):
+                            details = {}
+                        locally_blocked = isinstance(details, dict) and details.get("test_blocked") is True
+                        result_label = ((" · Gesperrt (Test; kein API-Aufruf)" if locally_blocked
+                                         else " · Fehlgeschlagen" if row["error_json"] is not None
+                                         else " · Erfolgreich" if row["completed_at"] else " · Ausstehend")
+                                        if fallback else "")
+                        with status_expander(f"{status_icon([row])} {number}. {row['provider']} · {display_model(row['provider'], row['model'])}{result_label}\u2003\u2003{run_duration([row])}\u2003\u2003{run_cost([row])}", [row], row["id"] + "-request"):
                             st.markdown("**" + stage_labels.get(stage_of(row), stage_of(row)) + "**")
                             st.caption(f"Quelle: {row['source']} · Kennung: {row['id']} · Start: {row['created_at']}")
                             if row["completed_at"]:

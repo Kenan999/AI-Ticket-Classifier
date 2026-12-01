@@ -24,9 +24,26 @@ def install_flask(app):
         state = getattr(g, "observation_state", None)
         if state:
             data = response.get_json(silent=True) or {}
-            annotate_run(state, ticket_id=data.get("ticket_id"),
-                         application_status=response.status_code, classification_result=data,
-                         fallback_used=data.get("fallback_used", False))
+            fallback = data.get("fallback_used") is True
+            # The model transition is verified by the classification response.
+            # Record only provider/model identifiers, never the ticket or an
+            # untrusted exception message, as the fallback event.
+            event = ({
+                "type": "automatic_model_fallback",
+                "from_provider": data.get("requested_provider"),
+                "to_provider": data.get("provider"),
+                "to_model_version": data.get("model_version"),
+                "result": "success" if response.status_code == 200 else "failed",
+            } if fallback else None)
+            annotation = {
+                "ticket_id": data.get("ticket_id"),
+                "application_status": response.status_code,
+                "classification_result": data,
+                "fallback_used": fallback,
+            }
+            if event is not None:
+                annotation["fallback_event"] = event
+            annotate_run(state, **annotation)
         return response
 
     @app.teardown_request

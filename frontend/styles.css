@@ -896,3 +896,18 @@ button:hover {
  #staff-settings-panel .staff-priority-model-name{font-size:.8rem}
  #staff-settings-panel .staff-priority-role{font-size:.57rem}
 }
+
+/* Explicit real local model stop/start; cloud models cannot be stopped here. */
+#staff-settings-panel .staff-local-runtime-button{
+  flex:none;min-width:64px;min-height:34px;padding:6px 12px;
+  border-radius:9px;border:1px solid #b65c61;background:#613238;
+  color:#ffe8e8;font:inherit;font-size:13px;font-weight:700;
+  cursor:pointer;white-space:nowrap;
+}
+#staff-settings-panel .staff-local-runtime-button:hover{background:#794047}
+#staff-settings-panel .staff-local-runtime-button:focus-visible{outline:2px solid #8af0b1;outline-offset:2px}
+#staff-settings-panel .staff-local-runtime-button:disabled{opacity:.6;cursor:wait}
+@media(max-width:520px){
+  #staff-settings-panel .staff-local-runtime-button{min-width:52px;padding:6px 9px}
+  #staff-settings-panel .staff-api-identity>span{overflow-wrap:anywhere}
+}
