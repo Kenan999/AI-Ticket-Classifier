@@ -36,7 +36,7 @@ def _classify(text, *, categories, model, timeout, endpoint, prompt_version):
     instruction += "ORDER includes checking where an existing order is, its status and tracking; DELIVERY covers general delivery methods and timeframes."
     payload = {'model': model, 'messages': [
         {'role': 'system', 'content': instruction},
-        {'role': 'user', 'content': json.dumps({'ticket': text})}], 'stream': False, 'max_tokens': 256}
+        {'role': 'user', 'content': json.dumps({'ticket': text})}], 'stream': False, 'temperature': 0, 'max_tokens': 256}
     from backend.llms.inference import apply
     payload = apply("local", model, payload)
     req = Request(endpoint, data=json.dumps(payload).encode(), headers={'Content-Type': 'application/json'})
