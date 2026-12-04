@@ -15,6 +15,15 @@ ROOT = Path(__file__).resolve().parents[2]
 from backend.evaluation.recovery_paths import CLOUD_STATUS, LOCAL_STATUS
 
 
+# GLOB uses the existing UNIQUE legacy_key index for this exact-case prefix.
+# LIKE defaults to a case-insensitive scan on the binary-collated index.
+SERVER_FINAL_IMPORT_QUERY = """SELECT method,model,prompt_version,config_json
+    FROM evaluation_runs
+    WHERE status='completed' AND mode='final'
+      AND legacy_key GLOB 'server-import-final:gemini-3.5-flash-lite:*'
+    ORDER BY started_at DESC"""
+
+
 def guarded_file(raw, base):
     """Only read real .csv files owned by the given evaluation results directory."""
     if not isinstance(raw, str) or not raw.endswith(".csv"):
@@ -52,11 +61,7 @@ def with_verified_server_imports(index):
         return index
     try:
         with sqlite3.connect(location.resolve().as_uri() + "?mode=ro", uri=True, timeout=5) as db:
-            records = db.execute("""SELECT method,model,prompt_version,config_json
-                FROM evaluation_runs
-                WHERE status='completed' AND mode='final'
-                  AND legacy_key LIKE 'server-import-final:gemini-3.5-flash-lite:%'
-                ORDER BY started_at DESC""").fetchall()
+            records = db.execute(SERVER_FINAL_IMPORT_QUERY).fetchall()
     except (OSError, sqlite3.Error):
         return index
 
