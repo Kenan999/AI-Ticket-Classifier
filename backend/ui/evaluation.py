@@ -277,20 +277,6 @@ HELP_ERRORS = (
     "Tickets, bei denen die Vorhersage nicht zur Ground Truth passt."
 )
 
-BACKLOG = """
-Bewusst noch offen – hier gesammelt, damit nichts verloren geht:
-
-- **Automatisierungsquote** – Anteil der Tickets, die der Klassifikator
-  allein erledigen kann, gegenüber denen, die an einen Menschen gehen.
-  Das Backend hat dafür schon eine Schwelle (`REVIEW_THRESHOLD = 0.75`).
-  Das ist die eigentliche Management-Kennzahl.
-- **Klartext-Fazit** – ein Satz statt einer Tabelle, zum Beispiel
-  "V3 ist besser als V2, Hauptschwäche bleibt REFUND".
-- **Kosten pro Durchlauf** – bei Gemini: wie viel kostet eine Messung?
-- **Getrennte Ansichten** – eine kompakte Management-Sicht und eine
-  ausführliche Entwickler-Sicht auf derselben Seite.
-"""
-
 METRIC_EXPLANATIONS = """
 - **Accuracy** – Anteil richtig einsortierter Tickets. 1.00 = alle richtig.
 - **Precision** – Wenn der Klassifikator "Shipping" sagt: wie oft stimmt
@@ -1327,16 +1313,6 @@ def main():
         st.dataframe(for_display(errors), width="stretch")
     else:
         st.info("Keine Fehlklassifikationen.")
-
-    render_backlog()
-
-
-def render_backlog():
-    """Offene Ideen, die bewusst noch nicht umgesetzt sind."""
-    st.divider()
-    with st.expander("Mögliche Erweiterungen (noch nicht umgesetzt)"):
-        st.markdown(BACKLOG)
-
 
 if __name__ == "__main__":
     main()
