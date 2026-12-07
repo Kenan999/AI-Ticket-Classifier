@@ -130,14 +130,55 @@ class ConnectedModelPriorityTests(unittest.TestCase):
         self.assertTrue(res.json['fallback_used'])
         local.assert_called_once()
 
-    def test_all_failed_returns_502_and_does_not_save(self):
+    def test_exhausted_priority_creates_review_without_fake_prediction(self):
         self.save()
         with patch.dict(os.environ,{'OPENAI_API_KEY':'','GEMINI_API_KEY':''}), \
              patch('backend.app.classify_with_local',side_effect=LLMError('private failure')):
             resp=self.client.post('/classify',json={'text':'How do I change my order?'})
-        self.assertEqual(resp.status_code,502)
-        self.assertEqual(self.client.get('/cases').json,[])
+        self.assertEqual(resp.status_code,200)
+        case=resp.json
+        self.assertEqual(case['status'],'human_review')
+        self.assertEqual(case['review_reason'],'all_models_unavailable')
+        self.assertTrue(case['review_required'])
+        self.assertFalse(case['reply_confirmed'])
+        for field in ('category','dataset_label','confidence','model_version','provider','customer_reply'):
+            self.assertIsNone(case[field],field)
+        self.assertFalse(case['fallback_used'])
+        self.assertEqual(self.client.get('/cases?status=human_review').json[0]['ticket_id'],case['ticket_id'])
+        self.assertEqual(self.client.get('/case/'+case['ticket_id']).json['text'],case['text'])
         self.assertNotIn('private failure',resp.get_data(as_text=True))
+
+        # No model proposed a category; approving is forbidden. A reviewer must
+        # choose one of the nine categories and write the customer reply.
+        base={'ticket_id':case['ticket_id'],'reviewer':'support'}
+        approve=self.client.post('/review',json={**base,'decision':'approve'})
+        self.assertEqual(approve.status_code,400)
+        invalid=self.client.post('/review',json={**base,'decision':'correct',
+            'final_category':'ORDER'})
+        self.assertEqual(invalid.status_code,400)
+        review=self.client.post('/review',json={**base,'decision':'correct',
+            'final_category':'ORDER','customer_reply':'We will check your order.'})
+        self.assertEqual(review.status_code,200)
+        self.assertEqual(review.json['predicted_category'],None)
+        self.assertEqual(review.json['final_category'],'ORDER')
+        stored=self.client.get('/case/'+case['ticket_id']).json
+        self.assertEqual(stored['status'],'reviewed')
+        self.assertEqual(stored['category'],'ORDER')
+        self.assertTrue(stored['reply_confirmed'])
+
+    def test_exhausted_priority_uses_configured_last_model_not_a_fixed_local_model(self):
+        # A cloud model can be last; exhaustion must not assume that Qwen is last.
+        all_models=default_order()
+        local=next(x for x in all_models if x['provider']=='local')
+        cloud=next(x for x in all_models if x['provider']=='openai')
+        self.assertEqual(self.save([local,cloud],
+            connected=[local['model_id'],cloud['model_id']]).status_code,200)
+        with patch.dict(os.environ,{'OPENAI_API_KEY':'','GEMINI_API_KEY':''}), \
+             patch('backend.app.classify_with_local',side_effect=LLMError('offline')):
+            resp=self.client.post('/classify',json={'text':'Order needs assistance'})
+        self.assertEqual(resp.status_code,200)
+        self.assertEqual(resp.json['review_reason'],'all_models_unavailable')
+        self.assertIsNone(resp.json['category'])
 
     def test_manual_provider_override_never_uses_fallback(self):
         self.save()

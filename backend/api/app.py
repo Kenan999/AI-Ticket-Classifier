@@ -319,11 +319,12 @@ def create_app(review_path=None, case_db_path=None, priority_path=None):
             if active_for_provider:
                 requested_model = active_for_provider[0]["model"]
 
+        priority = selected_order(app.config["CLASSIFICATION_PRIORITY_PATH"],
+                                  app.config["CLASSIFICATION_SELECTION_PATH"])
         try:
             classification = classify_ticket(
                 text, provider=provider, explicit_provider=explicit_provider, model=requested_model,
-                priority=selected_order(app.config["CLASSIFICATION_PRIORITY_PATH"],
-                                        app.config["CLASSIFICATION_SELECTION_PATH"]),
+                priority=priority,
                 adapters={"local": classify_with_local, "openai": classify_with_openai,
                           "gemini": classify_with_gemini},
                 logger=app.logger,
@@ -331,7 +332,32 @@ def create_app(review_path=None, case_db_path=None, priority_path=None):
         except ProviderNotConfigured:
             return error("provider_not_configured", "Selected provider is not configured on the server", 503)
         except ProviderUnavailable as exc:
-            return error("provider_unavailable", str(exc), 502)
+            if explicit_provider or not priority[1] or not priority[0]:
+                # Manual provider selection and inactive priority are not a dynamic
+                # fallback chain; preserve their existing error behavior.
+                return error("provider_unavailable", str(exc), 502)
+
+            # All enabled priority entries were exhausted without a prediction.
+            # Never invent a category, confidence, model, or customer reply.
+            case = {
+                "ticket_id": "T-" + uuid.uuid4().hex[:12].upper(),
+                "text": text,
+                "category": None,
+                "dataset_label": None,
+                "confidence": None,
+                "status": "human_review",
+                "customer_reply": None,
+                "review_required": True,
+                "review_reason": "all_models_unavailable",
+                "reply_confirmed": False,
+                "model_version": None,
+                "requested_provider": priority[0][0]["provider"],
+                "provider": None,
+                "fallback_used": False,
+            }
+            with lock:
+                store_case(case)
+            return jsonify(case)
 
         prediction = classification.prediction
         review_required = requires_human_review(prediction.confidence, get_threshold())
