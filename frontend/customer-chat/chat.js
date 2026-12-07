@@ -91,9 +91,7 @@
       const confidence = Number.isFinite(data.confidence)
         ? ' · ' + Math.round(data.confidence * 100) + '% confidence' : '';
       const summary = data.status === 'human_review'
-        ? 'Human Review · ' + (data.review_reason === 'all_models_unavailable'
-          ? 'No model available — awaiting manual classification'
-          : (data.category || 'Uncertain classification'))
+        ? 'Human Review · ' + (data.category || 'Uncertain classification')
         : 'Category: ' + data.category;
       addMessage('classification', summary + confidence, 'Ticket ' + data.ticket_id);
       window.parent.postMessage({type:'rollback-classification-updated'}, window.location.origin);
