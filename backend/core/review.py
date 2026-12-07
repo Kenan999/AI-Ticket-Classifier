@@ -41,6 +41,8 @@ def validate_review(case, payload):
         final_category = _text(payload.get("final_category"), "final_category", 100)
         final_reply = _text(payload.get("customer_reply"), "customer_reply", 2000)
     else:
+        if case.get("category") is None:
+            raise ReviewError("A ticket without an AI prediction must be classified manually")
         if "final_category" in payload and payload["final_category"] != case["category"]:
             raise ReviewError("Use decision=correct to change the category")
         final_category = case["category"]

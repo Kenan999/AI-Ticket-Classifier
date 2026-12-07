@@ -134,10 +134,11 @@ function toTicket(result) {
     id: result.ticket_id,
     message: result.text,
     category: result.category,
-    confidence: Math.round(result.confidence * 100), // 0.62 -> 62 (%)
+    confidence: Number.isFinite(result.confidence) ? Math.round(result.confidence * 100) : null,
     status: result.status,
+    reviewReason: result.review_reason ?? null,
     modelVersion: typeof result.model_version === "string" ? result.model_version : null,
-    customerReply: result.customer_reply, // needed again when the ticket is corrected
+    customerReply: result.customer_reply, // may be null when no model produced a suggestion
   };
 }
 
@@ -152,7 +153,7 @@ async function loadTickets() {
 
 // POST /review: a human confirms ("approve") or changes ("correct") the category.
 // A correction needs the new category and the reply text for the customer.
-async function sendReview(ticket, newCategory) {
+async function sendReview(ticket, newCategory, writtenReply = null) {
   const body = {
     ticket_id: ticket.id,
     decision: newCategory ? "correct" : "approve",
@@ -160,7 +161,7 @@ async function sendReview(ticket, newCategory) {
   };
   if (newCategory) {
     body.final_category = newCategory;
-    body.customer_reply = ticket.customerReply;
+    body.customer_reply = writtenReply ?? ticket.customerReply;
   }
   await apiRequest("/review", { method: "POST", body: JSON.stringify(body) });
 }
@@ -217,6 +218,9 @@ function createTicketCard(ticket) {
   const chips = document.createElement("div");
   chips.className = "ticket-chips";
   chips.append(category, confidence, model, badge);
+  if (ticket.reviewReason === "all_models_unavailable") {
+    chips.append(createChip("Reason", "All models unavailable"));
+  }
 
   head.append(id, chips);
 
@@ -240,50 +244,81 @@ function createTicketCard(ticket) {
 function createReviewActions(ticket) {
   const actions = document.createElement("div");
   actions.className = "review-actions";
+  const noModelPrediction = ticket.category == null;
 
   const approve = document.createElement("button");
   approve.type = "button";
   approve.className = "review-btn";
   approve.textContent = "Approve";
+  // No classification was generated; nothing exists for a human to approve.
+  approve.hidden = noModelPrediction;
 
   const correct = document.createElement("button");
   correct.type = "button";
   correct.className = "review-btn review-btn-secondary";
-  correct.textContent = "Correct";
+  correct.textContent = noModelPrediction ? "Classify manually" : "Correct";
 
   const select = document.createElement("select");
   select.className = "review-select";
   select.setAttribute("aria-label", "Choose the correct category");
   select.append(new Option("Choose category…", ""));
   CATEGORIES.forEach((name) => select.append(new Option(name, name)));
-  select.hidden = true; // shown after a click on Correct
+  select.hidden = true;
+
+  const replyInput = document.createElement("textarea");
+  replyInput.className = "review-reply";
+  replyInput.setAttribute("aria-label", "Write the customer reply");
+  replyInput.placeholder = "Write a customer reply before saving";
+  replyInput.rows = 2;
+  replyInput.hidden = true;
+
+  const save = document.createElement("button");
+  save.type = "button";
+  save.className = "review-btn";
+  save.textContent = "Save review";
+  save.hidden = true;
 
   const error = document.createElement("p");
   error.className = "ticket-error";
   error.hidden = true;
 
-  const controls = [approve, correct, select];
+  const controls = [approve, correct, select, replyInput, save];
   approve.addEventListener("click", () => handleReview(ticket, null, controls, error));
   correct.addEventListener("click", () => {
     correct.hidden = true;
     select.hidden = false;
+    if (noModelPrediction) {
+      replyInput.hidden = false;
+      save.hidden = false;
+    }
     select.focus();
   });
+  // Existing predictions can still use the original one-click correction path.
   select.addEventListener("change", () => {
-    if (select.value !== "") handleReview(ticket, select.value, controls, error);
+    if (!noModelPrediction && select.value !== "") {
+      handleReview(ticket, select.value, controls, error);
+    }
+  });
+  save.addEventListener("click", () => {
+    if (!select.value || !replyInput.value.trim()) {
+      error.textContent = "Choose a category and write the customer reply.";
+      error.hidden = false;
+      return;
+    }
+    handleReview(ticket, select.value, controls, error, replyInput.value.trim());
   });
 
-  actions.append(approve, correct, select, error);
+  actions.append(approve, correct, select, replyInput, save, error);
   return actions;
 }
 
 // Sends the review. newCategory is null for "approve".
-async function handleReview(ticket, newCategory, controls, errorEl) {
+async function handleReview(ticket, newCategory, controls, errorEl, writtenReply = null) {
   errorEl.hidden = true;
   controls.forEach((control) => (control.disabled = true));
 
   try {
-    await sendReview(ticket, newCategory);
+    await sendReview(ticket, newCategory, writtenReply);
 
     // Reviewed: load the tickets again, so the dashboard shows what is saved in the backend.
     await reloadTickets();
